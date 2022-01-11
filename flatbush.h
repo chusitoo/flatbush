@@ -408,6 +408,8 @@ constexpr uint8_t arrayTypeIndex() noexcept {
          : std::is_same<ArrayType, uint32_t>::value ? uint8_t { 6 }
          : std::is_same<ArrayType, float>::value    ? uint8_t { 7 }
          : std::is_same<ArrayType, double>::value   ? uint8_t { 8 }
+         : std::is_same<ArrayType, int64_t>::value  ? uint8_t { 9 }
+         : std::is_same<ArrayType, uint64_t>::value ? uint8_t { 10 }
                                                     : gInvalidArrayType;
 }
 
@@ -419,9 +421,10 @@ constexpr bool isArrayTypeCompatible(size_t iIndex) noexcept {
 
 inline const char* arrayTypeName(size_t iIndex) noexcept {
   static constexpr auto kUnknownType = "unknown";
-  static constexpr auto kArrayTypeNames = std::array<const char*, 9> { "int8_t",   "uint8_t",  "uint8_t",
-                                                                       "int16_t",  "uint16_t", "int32_t",
-                                                                       "uint32_t", "float",    "double" };
+  static constexpr auto kArrayTypeNames = std::array<const char*, 11> { "int8_t",   "uint8_t",  "uint8_t",
+                                                                        "int16_t",  "uint16_t", "int32_t",
+                                                                        "uint32_t", "float",    "double",
+                                                                        "int64_t",  "uint64_t" };
   return iIndex < kArrayTypeNames.size() ? kArrayTypeNames.at(iIndex) : kUnknownType;
 }
 
