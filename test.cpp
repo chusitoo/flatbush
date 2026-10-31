@@ -25,7 +25,9 @@ SOFTWARE.
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
@@ -206,6 +208,11 @@ flatbush::Flatbush<double> createSmallIndex(uint32_t iNumItems, uint16_t iNodeSi
   EXPECT_EQ(wIndex.nodeSize(), iNodeSize);
 
   return wIndex;
+}
+
+bool boxesStartOnCacheLine(flatbush::span<const uint8_t> iBytes) {
+  const auto wBoxes = flatbush::detail::bit_cast<uintptr_t>(iBytes.data()) + flatbush::gHeaderByteSize;
+  return wBoxes % flatbush::detail::kCacheLineSize == 0U;
 }
 
 TEST(FlatbushBaselineTest, RoundTripClampedNodeSizes) {
@@ -1040,6 +1047,8 @@ TEST(FlatbushTest, FinishConsumesBuilderItems) {
   EXPECT_EQ(wBuilder.add({ 2, 2, 2, 2 }), 0UL);
   const auto wSecond = wBuilder.finish();
 
+  EXPECT_TRUE(boxesStartOnCacheLine(wFirst.data()));
+  EXPECT_TRUE(boxesStartOnCacheLine(wSecond.data()));
   EXPECT_EQ(wFirst.numItems(), 1UL);
   EXPECT_EQ(wSecond.numItems(), 1UL);
   EXPECT_EQ(wFirst.search({ 1, 1, 1, 1 }), std::vector<size_t> { 0UL });
@@ -1053,8 +1062,82 @@ TEST(FlatbushTest, ClearDiscardsBuilderItems) {
   EXPECT_EQ(wBuilder.add({ 2, 2, 2, 2 }), 0UL);
 
   const auto wIndex = wBuilder.finish();
+  EXPECT_TRUE(boxesStartOnCacheLine(wIndex.data()));
   EXPECT_TRUE(wIndex.search({ 1, 1, 1, 1 }).empty());
   EXPECT_EQ(wIndex.search({ 2, 2, 2, 2 }), std::vector<size_t> { 0UL });
+}
+
+TEST(FlatbushTest, BuiltIndexAlignsBoxesToCacheLine) {
+  const auto wBuild = [](size_t iReserved) {
+    flatbush::FlatbushBuilder<double> wBuilder(iReserved);
+    for (size_t wIdx = 0UL; wIdx < 1000UL; ++wIdx) {
+      const auto wCoord = static_cast<double>((wIdx * 37UL) % 101UL);
+      wBuilder.add({ wCoord, wCoord, wCoord + 1.0, wCoord + 2.0 });
+    }
+    return wBuilder.finish();
+  };
+
+  const auto wExact = wBuild(1000UL);
+  EXPECT_TRUE(boxesStartOnCacheLine(wExact.data()));
+
+  // Outgrowing the reservation moves the buffer, which finish() must realign without losing items
+  for (const auto wReserved : { 0UL, 1UL, 999UL, 4000UL }) {
+    const auto wIndex = wBuild(wReserved);
+    EXPECT_TRUE(boxesStartOnCacheLine(wIndex.data())) << "reserved " << wReserved;
+    ASSERT_EQ(wIndex.data().size(), wExact.data().size());
+    EXPECT_TRUE(std::equal(wExact.data().begin(), wExact.data().end(), wIndex.data().begin()));
+  }
+}
+
+TEST(FlatbushTest, ReusedBuilderStaysAligned) {
+  flatbush::FlatbushBuilder<float> wBuilder(8UL, 4U);
+  const auto wFill = [](flatbush::FlatbushBuilder<float>& ioBuilder) {
+    for (size_t wIdx = 0UL; wIdx < 300UL; ++wIdx) {
+      const auto wCoord = static_cast<float>((wIdx * 13UL) % 59UL);
+      ioBuilder.add({ wCoord, wCoord, wCoord, wCoord });
+    }
+  };
+
+  wFill(wBuilder);
+  auto wCopy = wBuilder;
+  const auto wFirst = wBuilder.finish();
+  const auto wFromCopy = wCopy.finish();
+
+  wBuilder.add({ 1000.0F, 1000.0F, 1000.0F, 1000.0F });
+  wBuilder.clear();
+  wFill(wBuilder);
+  auto wMoved = std::move(wBuilder);
+  const auto wFromMove = wMoved.finish();
+
+  EXPECT_TRUE(boxesStartOnCacheLine(wFirst.data()));
+  for (const auto* const wIndex : { &wFromCopy, &wFromMove }) {
+    EXPECT_TRUE(boxesStartOnCacheLine(wIndex->data()));
+    ASSERT_EQ(wIndex->data().size(), wFirst.data().size());
+    EXPECT_TRUE(std::equal(wFirst.data().begin(), wFirst.data().end(), wIndex->data().begin()));
+  }
+}
+
+TEST(FlatbushTest, SingleRootRealignmentZeroesRootIndex) {
+  std::vector<flatbush::FlatbushBuilder<uint8_t>> wBuilders;
+  std::vector<flatbush::Flatbush<uint8_t>> wIndexes;
+
+  // Keep builders and finished indices live across varied item counts so finish() hits left shifts
+  for (size_t wIdx = 0UL; wIdx < 16UL; ++wIdx) {
+    wBuilders.emplace_back(0UL);
+    const auto wCount = static_cast<uint8_t>(2UL + (wIdx % 8UL));
+    for (uint8_t wVal = 1U; wVal <= wCount; ++wVal) {
+      wBuilders.back().add({ wVal, wVal, wVal, wVal });
+    }
+  }
+
+  for (auto& wBuilder : wBuilders) {
+    wIndexes.push_back(wBuilder.finish());
+    const auto& wIndex = wIndexes.back();
+    const auto wData = wIndex.data();
+    EXPECT_TRUE(boxesStartOnCacheLine(wData));
+    ASSERT_NO_THROW(static_cast<void>(flatbush::FlatbushBuilder<uint8_t>::from(wData.data(), wData.size())));
+    EXPECT_EQ(wIndex.search({ 1U, 1U, 1U, 1U }), std::vector<size_t> { 0UL });
+  }
 }
 
 TEST(FlatbushTest, SearchQueryFilterFunc) {
@@ -1436,6 +1519,7 @@ TEST(FlatbushTest, FromMisalignedBuffer) {
 
       EXPECT_FALSE(wRestored.isView());
       EXPECT_NE(wRestored.data().data(), wBytes.data());
+      EXPECT_TRUE(boxesStartOnCacheLine(wRestored.data()));
       EXPECT_EQ(wRestored.numItems(), wNumItems);
       EXPECT_EQ(wRestored.nodeSize(), wIndex.nodeSize());
       EXPECT_EQ(wRestored.indexSize(), wIndex.indexSize());
@@ -1483,6 +1567,8 @@ TEST(FlatbushTest, FromSupportsSingleItemIndex) {
   const auto wIndex = wBuilder.finish();
 
   const auto wRestored = flatbush::FlatbushBuilder<double>::from(wIndex.data().data(), wIndex.data().size());
+  EXPECT_TRUE(boxesStartOnCacheLine(wIndex.data()));
+  EXPECT_TRUE(boxesStartOnCacheLine(wRestored.data()));
   EXPECT_EQ(wRestored.search({ 1.0, 2.0, 3.0, 4.0 }), std::vector<size_t> { 0UL });
 }
 

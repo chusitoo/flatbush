@@ -75,6 +75,10 @@ SOFTWARE.
 #endif
 #endif
 
+#ifndef FLATBUSH_CACHE_LINE_SIZE
+#define FLATBUSH_CACHE_LINE_SIZE 64
+#endif
+
 #define FLATBUSH_USE_AVX512 7
 #define FLATBUSH_USE_AVX2 6
 #define FLATBUSH_USE_AVX 5
@@ -225,6 +229,20 @@ constexpr typename std::enable_if<!std::is_floating_point<Type>::value, bool>::t
   return false;
 }
 
+static_assert((FLATBUSH_CACHE_LINE_SIZE) > 0, "FLATBUSH_CACHE_LINE_SIZE must be positive");
+constexpr auto kCacheLineSize = static_cast<size_t>(FLATBUSH_CACHE_LINE_SIZE);
+static_assert(kCacheLineSize >= 8U && (kCacheLineSize & (kCacheLineSize - 1U)) == 0U,
+              "FLATBUSH_CACHE_LINE_SIZE must be a power of two, and at least 8 to keep boxes aligned");
+
+// Reserves room for serialized bytes plus any leading pad needed so the boxes, which follow the
+// header, start on a cache line, and returns that pad. Allocators never align the +8 byte offset.
+inline size_t reserveAligned(std::vector<uint8_t>& ioData, size_t iDataSize) {
+  static constexpr auto kMaxPad = kCacheLineSize - 1UL;
+  const auto wCapacity = iDataSize > std::numeric_limits<size_t>::max() - kMaxPad ? iDataSize : iDataSize + kMaxPad;
+  ioData.reserve(wCapacity);
+  return (kCacheLineSize - (bit_cast<uintptr_t>(ioData.data()) + gHeaderByteSize) % kCacheLineSize) % kCacheLineSize;
+}
+
 template <typename MaskType>
 inline
     typename std::enable_if<std::is_unsigned<MaskType>::value && (sizeof(MaskType) <= sizeof(uint32_t)), size_t>::type
@@ -306,9 +324,8 @@ inline
 // chasing, so every line is requested up front rather than waiting for the stride detector
 template <typename BoxType>
 inline void prefetchNode(const BoxType* iBoxes, size_t iCount) noexcept {
-  static constexpr size_t kCacheLine = 64;
   static constexpr size_t kBoxSize = sizeof(BoxType);
-  static constexpr size_t kStride = (kCacheLine < kBoxSize) ? 1UL : kCacheLine / kBoxSize;
+  static constexpr size_t kStride = (kCacheLineSize < kBoxSize) ? 1UL : kCacheLineSize / kBoxSize;
 
   for (size_t wIdx = 0; wIdx < iCount; wIdx += kStride) {
 #if defined(__GNUC__) || defined(__clang__)
@@ -772,7 +789,7 @@ class FlatbushBuilder {
 
  public:
   explicit FlatbushBuilder(size_t iNumItems = 10, uint16_t iNodeSize = gDefaultNodeSize)
-      : mNodeSize(std::min(std::max(iNodeSize, gMinNodeSize), gMaxNodeSize)), mData(gHeaderByteSize, 0U) {
+      : mNodeSize(std::min(std::max(iNodeSize, gMinNodeSize), gMaxNodeSize)) {
     static_assert(detail::arrayTypeIndex<ArrayType>() != gInvalidArrayType,
                   "Unexpected typed array class. Expecting non 64-bit integral "
                   "or floating point.");
@@ -782,16 +799,16 @@ class FlatbushBuilder {
       throw std::length_error("Requested index exceeds the serialized format or platform limits.");
     }
 
-    mData.reserve(wDataSize);
+    init(wDataSize);
   }
 
-  inline void clear() { mData.assign(gHeaderByteSize, 0U); }
+  inline void clear() { init(); }
 
   inline size_t add(const Box<ArrayType>& iBox) {
-    if (mData.size() < gHeaderByteSize) clear();
+    if (mData.size() < mPad + gHeaderByteSize) init();
     const auto wBytes = detail::bit_cast<const uint8_t*>(&iBox);
     mData.insert(mData.end(), wBytes, wBytes + kBoxByteSize);
-    return (mData.size() - gHeaderByteSize) / kBoxByteSize - 1UL;
+    return (mData.size() - mPad - gHeaderByteSize) / kBoxByteSize - 1UL;
   }
 
   inline size_t add(const Point<ArrayType>& iPoint) { return add({ iPoint.mX, iPoint.mY, iPoint.mX, iPoint.mY }); }
@@ -804,6 +821,12 @@ class FlatbushBuilder {
   FLATBUSH_NODISCARD static Flatbush<ArrayType> fromView(span<const uint8_t> iBytes);
 
  private:
+  inline void init(size_t iDataSize = gHeaderByteSize) {
+    mData.clear();
+    mPad = detail::reserveAligned(mData, iDataSize);
+    mData.resize(mPad + gHeaderByteSize, 0U);
+  }
+
   static void validate(const uint8_t* iData, size_t iSize);
   template <typename IndexType>
   FLATBUSH_NODISCARD static bool validateLeafItems(const uint8_t* iIndexes, uint32_t iNumItems) noexcept;
@@ -814,23 +837,43 @@ class FlatbushBuilder {
                                                        uint16_t iNodeSize) noexcept;
   uint16_t mNodeSize;
   std::vector<uint8_t> mData;
+  size_t mPad = 0UL;  // bytes ahead of the header, which keep the boxes on a cache line
 };
 
 template <typename ArrayType>
 Flatbush<ArrayType> FlatbushBuilder<ArrayType>::finish() {
-  if (mData.size() <= gHeaderByteSize) {
+  if (mData.size() <= mPad + gHeaderByteSize) {
     throw std::invalid_argument("No items have been added. Nothing to build.");
   }
 
-  const auto wNumItems = (mData.size() - gHeaderByteSize) / kBoxByteSize;
+  const auto wNumItems = (mData.size() - mPad - gHeaderByteSize) / kBoxByteSize;
   size_t wDataSize;
   if (!detail::tryCalculateDataSize<ArrayType>(wNumItems, mNodeSize, wDataSize)) {
     throw std::length_error("Built index exceeds the serialized format or platform limits.");
   }
 
-  mData.resize(wDataSize, 0U);
-  Flatbush<ArrayType> wIndex(std::move(mData), static_cast<uint32_t>(wNumItems), mNodeSize);
-  clear();
+  // Adding past the reserved count moves the buffer and loses the pad, so shift the boxes back
+  // onto a cache line. Reserving the largest pad up front keeps the shift itself from moving it.
+  const auto wPad = detail::reserveAligned(mData, wDataSize);
+
+  if (wPad != mPad) {
+    const auto wItemBytes = wNumItems * kBoxByteSize;
+    if (wPad > mPad) {
+      mData.resize(wPad + gHeaderByteSize + wItemBytes, 0U);
+    }
+    std::memmove(&mData[wPad + gHeaderByteSize], &mData[mPad + gHeaderByteSize], wItemBytes);
+  }
+
+  mData.resize(wPad + wDataSize, 0U);
+  mData[wPad] = gValidityFlag;
+  mData[wPad + 1] = (gVersion << 4U) + detail::arrayTypeIndex<ArrayType>();
+  *detail::bit_cast<uint16_t*>(&mData[wPad + 2]) = mNodeSize;
+  *detail::bit_cast<uint32_t*>(&mData[wPad + 4]) = static_cast<uint32_t>(wNumItems);
+
+  Flatbush<ArrayType> wIndex(std::move(mData), wPad, !Flatbush<ArrayType>::kIsPacked);
+  mData = std::vector<uint8_t> {};
+  mPad = 0UL;
+
   if (wIndex.mIsWideIndex) {
     wIndex.template pack<true>();
   } else {
@@ -844,9 +887,15 @@ template <typename ArrayType>
 Flatbush<ArrayType> FlatbushBuilder<ArrayType>::from(const uint8_t* iData, size_t iSize) {
   validate(iData, iSize);
 
+  // Copy behind a pad so the boxes start on a cache line, as in a freshly built index.
+  std::vector<uint8_t> wData;
+  const auto wPad = detail::reserveAligned(wData, iSize);
+  wData.resize(wPad, 0U);
   // validate() rejects a null buffer, so the offset below is only ever taken on a live pointer
   // cppcheck-suppress nullPointerArithmetic
-  return Flatbush<ArrayType>(std::vector<uint8_t>(iData, iData + iSize));
+  wData.insert(wData.end(), iData, iData + iSize);
+
+  return Flatbush<ArrayType>(std::move(wData), wPad);
 }
 
 template <typename ArrayType>
@@ -1226,8 +1275,7 @@ class Flatbush {
            wDistance <= iThreshold;
   }
 
-  Flatbush(std::vector<uint8_t>&& iData, uint32_t iNumItems, uint16_t iNodeSize);
-  explicit Flatbush(std::vector<uint8_t>&& iData);
+  explicit Flatbush(std::vector<uint8_t>&& iData, size_t iOffset = 0UL, bool iIsPacked = kIsPacked);
   explicit Flatbush(span<const uint8_t> iBytes);
 
   template <bool IsWideIndex>
@@ -1323,21 +1371,9 @@ class Flatbush {
 };
 
 template <typename ArrayType>
-Flatbush<ArrayType>::Flatbush(std::vector<uint8_t>&& iData, uint32_t iNumItems, uint16_t iNodeSize)
-    : mData(std::move(iData)) {
-  mData[0] = gValidityFlag;
-  mData[1] = (gVersion << 4U) + detail::arrayTypeIndex<ArrayType>();
-  *detail::bit_cast<uint16_t*>(&mData[2]) = iNodeSize;
-  *detail::bit_cast<uint32_t*>(&mData[4]) = iNumItems;
-  mBytes = { mData.data(), mData.size() };
-
-  init(!kIsPacked);
-}
-
-template <typename ArrayType>
-Flatbush<ArrayType>::Flatbush(std::vector<uint8_t>&& iData)
-    : mData(std::move(iData)), mBytes(mData.data(), mData.size()) {
-  init(kIsPacked);
+Flatbush<ArrayType>::Flatbush(std::vector<uint8_t>&& iData, size_t iOffset, bool iIsPacked)
+    : mData(std::move(iData)), mBytes(mData.data() + iOffset, mData.size() - iOffset) {
+  init(iIsPacked);
 }
 
 template <typename ArrayType>
@@ -1391,6 +1427,7 @@ void Flatbush<ArrayType>::pack() {
   const auto wNodeSize = nodeSize();
 
   if (wNumItems <= wNodeSize) {
+    setIndex<IsWideIndex>(wNumItems, 0UL);
     mBoxes[wNumItems] = mBounds;
     return;
   }
