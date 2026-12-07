@@ -1203,6 +1203,9 @@ class Flatbush {
               size_t iMaxResults = gMaxResults) const -> SearchVisitedResultFrom<Visitor>;
 
   template <typename FilterFn = DefaultFilterFn>
+  FLATBUSH_NODISCARD bool collides(const Box<ArrayType>& iBounds, const FilterFn& iFilterFn = FilterFn {}) const;
+
+  template <typename FilterFn = DefaultFilterFn>
   FLATBUSH_NODISCARD std::vector<size_t> search(const Box<ArrayType>& iBounds,
                                                 const FilterFn& iFilterFn = FilterFn {},
                                                 size_t iMaxResults = gMaxResults) const;
@@ -1330,6 +1333,10 @@ class Flatbush {
 
   static_assert(std::is_reference<decltype(DefaultVisitor::mResults)>::value,
                 "DefaultVisitor must reference, not own, the results container");
+
+  struct AnyMatchVisitor {
+    constexpr bool operator()(size_t, const Box<ArrayType>&) const noexcept { return false; }
+  };
 
   template <bool IsWideIndex, typename FilterFn, typename Visitor>
   bool searchImpl(const Box<ArrayType>& iBounds,
@@ -1698,6 +1705,9 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
                                      Visitor& iVisitorFn) const {
   static constexpr auto kDefaultFilterFn = std::is_same<typename std::decay<FilterFn>::type, DefaultFilterFn>::value;
   static constexpr auto kDefaultVisitorFn = std::is_same<typename std::decay<Visitor>::type, DefaultVisitor>::value;
+  static constexpr auto kAnyMatchVisitorFn = std::is_same<typename std::decay<Visitor>::type, AnyMatchVisitor>::value;
+  // Every node holds at least one item, so without a filter a contained one already proves a match
+  static constexpr auto kStopAtContained = kDefaultFilterFn && kAnyMatchVisitorFn;
   static constexpr size_t kIntersectMaskSize = std::numeric_limits<uint64_t>::digits;
   const auto wNumItems = numItems();
   size_t wNumResults = 0UL;
@@ -1789,8 +1799,14 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
     } else if (wIsInternalNode) {
       for (size_t wPosition = wNodeIndex; wPosition < wEnd; ++wPosition) {
         if (detail::boxesIntersect(iBounds, mBoxes[wPosition])) {
+          const auto wChildContained = detail::boxContains(iBounds, mBoxes[wPosition]);
+
+          if (kStopAtContained && wChildContained) {
+            return false;
+          }
+
           wQueue.push_back(getIndex<IsWideIndex>(wPosition) | /* low bit carries contained flag */
-                           static_cast<size_t>(detail::boxContains(iBounds, mBoxes[wPosition])));
+                           static_cast<size_t>(wChildContained));
         }
       }
     } else {
@@ -1862,6 +1878,12 @@ std::vector<size_t> Flatbush<ArrayType>::search(const Box<ArrayType>& iBounds,
   }
 
   return wResults;
+}
+
+template <typename ArrayType>
+template <typename FilterFn>
+bool Flatbush<ArrayType>::collides(const Box<ArrayType>& iBounds, const FilterFn& iFilterFn) const {
+  return !search(AnyMatchVisitor {}, iBounds, iFilterFn, 1);
 }
 
 template <typename ArrayType>

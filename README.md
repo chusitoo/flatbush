@@ -87,6 +87,16 @@ auto completed = index.search(visitor, {40, 40, 60, 60});
 auto completedEven = index.search(visitor, boundingBox, filterEven, 100);
 ```
 
+### Checking for collisions
+
+`collides` tells whether any item intersects or touches a box. It gives the same answer as
+`!search(bounds, filter, 1).empty()`, but stops at the first match without building a result vector.
+
+```cpp
+// can something be placed here without overlapping any item?
+auto isFree = !index.collides({10, 10, 20, 20});
+```
+
 ### Searching for nearest neighbors
 
 ```cpp

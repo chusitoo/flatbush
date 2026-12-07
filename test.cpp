@@ -123,6 +123,9 @@ static_assert(
 static_assert(
     !noexcept(std::declval<const flatbush::Flatbush<double>&>().search(std::declval<const flatbush::Box<double>&>())),
     "Search can allocate and invoke callbacks");
+static_assert(
+    !noexcept(std::declval<const flatbush::Flatbush<double>&>().collides(std::declval<const flatbush::Box<double>&>())),
+    "Collision checks can allocate and invoke callbacks");
 static_assert(!noexcept(std::declval<const flatbush::Flatbush<double>&>().neighbors(
                   std::declval<const flatbush::Point<double>&>())),
               "Neighbor search can allocate and invoke callbacks");
@@ -304,6 +307,31 @@ TEST(FlatbushBaselineTest, PerformBoxSearch) {
   std::sort(wResults.begin(), wResults.end());
 
   EXPECT_EQ(wResults, wExpected);
+}
+
+TEST(FlatbushBaselineTest, CollidesWithEarlyExit) {
+  const auto wFilter = [](size_t iId, const flatbush::Box<double>&) {
+    return iId % 3 == 0;
+  };
+
+  for (const auto wNodeSize : { uint16_t { 2 }, uint16_t { 16 } }) {
+    const auto wIndex = createSmallIndex(100, wNodeSize);
+
+    for (int wIdx = 0; wIdx < 100; ++wIdx) {
+      const double wX = (wIdx * 19) % 109 - 5;
+      const double wY = (wIdx * 53) % 103 - 3;
+      const flatbush::Box<double> wBox { wX, wY, wX + wIdx % 31, wY + wIdx % 29 };
+      const auto wIds = wIndex.search(wBox);
+      EXPECT_EQ(wIndex.collides(wBox), !wIds.empty());
+      EXPECT_EQ(wIndex.collides(wBox, wFilter), !wIndex.search(wBox, wFilter).empty());
+
+      size_t wCalls = 0;
+      static_cast<void>(wIndex.collides(wBox, [&wCalls](size_t, const flatbush::Box<double>&) {
+        return ++wCalls > 0;
+      }));
+      EXPECT_EQ(wCalls, std::min<size_t>(wIds.size(), 1));
+    }
+  }
 }
 
 TEST(FlatbushBaselineTest, ReconstructIndexFromArrayBuffer) {
@@ -543,7 +571,7 @@ TEST(FlatbushTest, SkipSortingIncreasingHilbertValues) {
 
 TEST(FlatbushTest, SearchVisitorMatchesSearch) {
   auto wIndex = createIndex();
-  const flatbush::Box<double> wQuery { 40, 40, 60, 60 };
+  const flatbush::Box<double> wQuery { 0, 0, 50, 70 };
   const auto wExpected = wIndex.search(wQuery);
   std::vector<size_t> wVisited;
 
@@ -934,6 +962,7 @@ TEST(FlatbushTest, QueryCallbacksCanBeMoveOnly) {
   for (const auto wId : wSearchIds) {
     EXPECT_EQ(wId % 2UL, 0UL);
   }
+  EXPECT_TRUE(wIndex.collides({ 0.0, 0.0, 100.0, 100.0 }, MoveOnlyFilter {}));
 
   std::vector<size_t> wExpected { 6, 16, 18, 24, 54, 80 };
   auto wSortedNeighborIds = wNeighborIds;
@@ -2030,11 +2059,11 @@ TYPED_TEST(FlatbushTypedTest, BasicIndexCreationAndSearch) {
 
   // Item at index i has box [i, i, i+10, i+10]
   // Search [45, 45, 55, 55] should overlap items 35-55
-  auto wIds = wIndex.search({ static_cast<ArrayType>(45),
-                              static_cast<ArrayType>(45),
-                              static_cast<ArrayType>(55),
-                              static_cast<ArrayType>(55) });
-  EXPECT_EQ(wIds.size(), 21);
+  const flatbush::Box<ArrayType> wQuery {
+    static_cast<ArrayType>(45), static_cast<ArrayType>(45), static_cast<ArrayType>(55), static_cast<ArrayType>(55)
+  };
+  EXPECT_EQ(wIndex.search(wQuery).size(), 21);
+  EXPECT_TRUE(wIndex.collides(wQuery));
 }
 
 TYPED_TEST(FlatbushTypedTest, NeighborsQuery) {
