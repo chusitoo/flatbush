@@ -1182,6 +1182,12 @@ class Flatbush {
                                                  &detail::acceptAllFilter<ArrayType>>;
   using DefaultDistanceFn = std::integral_constant<decltype(&detail::computeDistanceSquared<ArrayType>),
                                                    &detail::computeDistanceSquared<ArrayType>>;
+  template <typename Visitor>
+  using SearchVisitedResultFrom = decltype(static_cast<bool>(
+      std::declval<Visitor&>()(std::declval<size_t>(), std::declval<const Box<ArrayType>&>())));
+  template <typename Visitor>
+  using NeighborsVisitedResultFrom = decltype(static_cast<bool>(
+      std::declval<Visitor&>()(std::declval<size_t>(), std::declval<const Box<ArrayType>&>(), std::declval<double>())));
 
  public:
   Flatbush(const Flatbush&) = delete;
@@ -1190,12 +1196,25 @@ class Flatbush {
   Flatbush& operator=(Flatbush&&) noexcept = default;
   ~Flatbush() = default;
 
+  template <typename Visitor, typename FilterFn = DefaultFilterFn>
+  auto search(Visitor&& iVisitorFn,
+              const Box<ArrayType>& iBounds,
+              const FilterFn& iFilterFn = FilterFn {},
+              size_t iMaxResults = gMaxResults) const -> SearchVisitedResultFrom<Visitor>;
+
   template <typename FilterFn = DefaultFilterFn>
   FLATBUSH_NODISCARD std::vector<size_t> search(const Box<ArrayType>& iBounds,
                                                 const FilterFn& iFilterFn = FilterFn {},
                                                 size_t iMaxResults = gMaxResults) const;
 
-  // The default metric takes a Euclidean radius; explicit callbacks use their output units.
+  template <typename Visitor, typename FilterFn = DefaultFilterFn, typename DistanceFn = DefaultDistanceFn>
+  auto neighbors(Visitor&& iVisitorFn,
+                 const Point<ArrayType>& iPoint,
+                 size_t iMaxResults = gMaxResults,
+                 double iMaxDistance = gMaxDistance,
+                 const FilterFn& iFilterFn = FilterFn {},
+                 const DistanceFn& iDistanceFn = DistanceFn {}) const -> NeighborsVisitedResultFrom<Visitor>;
+
   template <typename FilterFn = DefaultFilterFn, typename DistanceFn = DefaultDistanceFn>
   FLATBUSH_NODISCARD std::vector<size_t> neighbors(const Point<ArrayType>& iPoint,
                                                    size_t iMaxResults = gMaxResults,
@@ -1300,15 +1319,31 @@ class Flatbush {
 
   inline size_t levelOf(size_t iNodeIndex) const noexcept;
 
-  template <bool IsWideIndex, typename FilterFn>
-  std::vector<size_t> searchImpl(const Box<ArrayType>& iBounds, const FilterFn& iFilterFn, size_t iMaxResults) const;
+  struct DefaultVisitor {
+    std::vector<size_t>& mResults;
 
-  template <bool IsWideIndex, bool UseHeap, typename FilterFn, typename DistanceFn>
-  std::vector<size_t> neighborsImpl(const Point<ArrayType>& iPoint,
-                                    size_t iMaxResults,
-                                    double iMaxDistance,
-                                    const FilterFn& iFilterFn,
-                                    const DistanceFn& iDistanceFn) const;
+    inline bool operator()(size_t iIndex, const Box<ArrayType>&, double = 0.0) const {
+      mResults.push_back(iIndex);
+      return true;
+    }
+  };
+
+  static_assert(std::is_reference<decltype(DefaultVisitor::mResults)>::value,
+                "DefaultVisitor must reference, not own, the results container");
+
+  template <bool IsWideIndex, typename FilterFn, typename Visitor>
+  bool searchImpl(const Box<ArrayType>& iBounds,
+                  const FilterFn& iFilterFn,
+                  size_t iMaxResults,
+                  Visitor& iVisitorFn) const;
+
+  template <bool IsWideIndex, bool UseHeap, typename FilterFn, typename DistanceFn, typename Visitor>
+  bool neighborsImpl(const Point<ArrayType>& iPoint,
+                     size_t iMaxResults,
+                     double iMaxDistance,
+                     const FilterFn& iFilterFn,
+                     const DistanceFn& iDistanceFn,
+                     Visitor& iVisitorFn) const;
 
   struct IndexDistance {
     // Left uninitialized on purpose: a default member initializer would make the default
@@ -1656,31 +1691,41 @@ size_t Flatbush<ArrayType>::levelOf(size_t iNodeIndex) const noexcept {
 }
 
 template <typename ArrayType>
-template <bool IsWideIndex, typename FilterFn>
-std::vector<size_t> Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
-                                                    const FilterFn& iFilterFn,
-                                                    size_t iMaxResults) const {
+template <bool IsWideIndex, typename FilterFn, typename Visitor>
+bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
+                                     const FilterFn& iFilterFn,
+                                     size_t iMaxResults,
+                                     Visitor& iVisitorFn) const {
   static constexpr auto kDefaultFilterFn = std::is_same<typename std::decay<FilterFn>::type, DefaultFilterFn>::value;
+  static constexpr auto kDefaultVisitorFn = std::is_same<typename std::decay<Visitor>::type, DefaultVisitor>::value;
   static constexpr size_t kIntersectMaskSize = std::numeric_limits<uint64_t>::digits;
   const auto wNumItems = numItems();
-  std::vector<size_t> wResults;
-  wResults.reserve(std::min(iMaxResults, detail::approximateResultsSize(mBounds, iBounds, wNumItems)));
+  size_t wNumResults = 0UL;
+
+  if (kDefaultVisitorFn) {
+    auto& wResults = detail::bit_cast<const DefaultVisitor*>(&iVisitorFn)->mResults;
+    wResults.reserve(std::min(iMaxResults, detail::approximateResultsSize(mBounds, iBounds, wNumItems)));
+  }
 
   if (detail::boxContains(iBounds, mBounds)) {
-    if (kDefaultFilterFn) {
+    if (kDefaultFilterFn && kDefaultVisitorFn) {
+      auto& wResults = detail::bit_cast<const DefaultVisitor*>(&iVisitorFn)->mResults;
       const auto wBegin = indexes<IsWideIndex>();
       wResults.insert(wResults.end(), wBegin, wBegin + std::min(wNumItems, iMaxResults));
     } else {
-      for (size_t wPosition = 0UL; wPosition < wNumItems && wResults.size() < iMaxResults; ++wPosition) {
+      for (size_t wPosition = 0UL; wPosition < wNumItems && wNumResults < iMaxResults; ++wPosition) {
         const auto wIndex = getIndex<IsWideIndex>(wPosition);
 
         if (iFilterFn(wIndex, mBoxes[wPosition])) {
-          wResults.push_back(wIndex);
+          ++wNumResults;
+          if (!iVisitorFn(wIndex, mBoxes[wPosition])) {
+            return false;
+          }
         }
       }
     }
 
-    return wResults;
+    return true;
   }
 
   const auto wNodeSize = nodeSize();
@@ -1689,7 +1734,7 @@ std::vector<size_t> Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBound
   // Node offsets are stored pre-multiplied by four, so the low bit is free to carry the flag
   wQueue.push_back((mBoxes.size() - 1UL) << 2U);
 
-  while (!wQueue.empty() && wResults.size() < iMaxResults) {
+  while (!wQueue.empty() && wNumResults < iMaxResults) {
     const auto wEntry = wQueue.back();
     wQueue.pop_back();
     auto wNodeIndex = wEntry >> 2U;  // for binary compatibility with JS
@@ -1723,16 +1768,21 @@ std::vector<size_t> Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBound
     }
 
     if (wContained) {
-      if (kDefaultFilterFn) {
+      if (kDefaultFilterFn && kDefaultVisitorFn) {
+        auto& wResults = detail::bit_cast<const DefaultVisitor*>(&iVisitorFn)->mResults;
         const auto wBegin = indexes<IsWideIndex>() + wNodeIndex;
-        const auto wCopyCount = std::min(wEnd - wNodeIndex, iMaxResults - wResults.size());
+        const auto wCopyCount = std::min(wEnd - wNodeIndex, iMaxResults - wNumResults);
         wResults.insert(wResults.end(), wBegin, wBegin + wCopyCount);
+        wNumResults += wCopyCount;
       } else {
-        for (size_t wPosition = wNodeIndex; wPosition < wEnd && wResults.size() < iMaxResults; ++wPosition) {
+        for (size_t wPosition = wNodeIndex; wPosition < wEnd && wNumResults < iMaxResults; ++wPosition) {
           const auto wIndex = getIndex<IsWideIndex>(wPosition);
 
           if (iFilterFn(wIndex, mBoxes[wPosition])) {
-            wResults.push_back(wIndex);
+            ++wNumResults;
+            if (!iVisitorFn(wIndex, mBoxes[wPosition])) {
+              return false;
+            }
           }
         }
       }
@@ -1744,9 +1794,9 @@ std::vector<size_t> Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBound
         }
       }
     } else {
-      for (auto wStart = wNodeIndex; wStart < wEnd && wResults.size() < iMaxResults;) {
+      for (auto wStart = wNodeIndex; wStart < wEnd && wNumResults < iMaxResults;) {
         // Cap candidates by remaining result slots so the filter loop needs no limit check.
-        const auto wCount = std::min({ kIntersectMaskSize, wEnd - wStart, iMaxResults - wResults.size() });
+        const auto wCount = std::min({ kIntersectMaskSize, wEnd - wStart, iMaxResults - wNumResults });
         uint64_t wMask = 0U;
         // One bit per hit separates intersection checks from filtering.
         for (size_t wLane = 0UL; wLane < wCount; ++wLane) {
@@ -1761,7 +1811,10 @@ std::vector<size_t> Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBound
           const auto wIndex = getIndex<IsWideIndex>(wPosition);
 
           if (iFilterFn(wIndex, mBoxes[wPosition])) {
-            wResults.push_back(wIndex);
+            ++wNumResults;
+            if (!iVisitorFn(wIndex, mBoxes[wPosition])) {
+              return false;
+            }
           }
         }
 
@@ -1770,7 +1823,24 @@ std::vector<size_t> Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBound
     }
   }
 
-  return wResults;
+  return true;
+}
+
+template <typename ArrayType>
+template <typename Visitor, typename FilterFn>
+auto Flatbush<ArrayType>::search(Visitor&& iVisitorFn,
+                                 const Box<ArrayType>& iBounds,
+                                 const FilterFn& iFilterFn,
+                                 size_t iMaxResults) const -> SearchVisitedResultFrom<Visitor> {
+  if (iMaxResults == 0UL || !canDoSearch(iBounds)) {
+    return true;
+  }
+
+  if (mIsWideIndex) {
+    return searchImpl<true>(iBounds, iFilterFn, iMaxResults, iVisitorFn);
+  }
+
+  return searchImpl<false>(iBounds, iFilterFn, iMaxResults, iVisitorFn);
 }
 
 template <typename ArrayType>
@@ -1782,42 +1852,54 @@ std::vector<size_t> Flatbush<ArrayType>::search(const Box<ArrayType>& iBounds,
     return {};
   }
 
+  std::vector<size_t> wResults;
+  DefaultVisitor wVisitor { wResults };
+
   if (mIsWideIndex) {
-    return searchImpl<true>(iBounds, iFilterFn, iMaxResults);
+    searchImpl<true>(iBounds, iFilterFn, iMaxResults, wVisitor);
+  } else {
+    searchImpl<false>(iBounds, iFilterFn, iMaxResults, wVisitor);
   }
 
-  return searchImpl<false>(iBounds, iFilterFn, iMaxResults);
+  return wResults;
 }
 
 template <typename ArrayType>
-template <bool IsWideIndex, bool UseHeap, typename FilterFn, typename DistanceFn>
-std::vector<size_t> Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
-                                                       size_t iMaxResults,
-                                                       double iMaxDistance,
-                                                       const FilterFn& iFilterFn,
-                                                       const DistanceFn& iDistanceFn) const {
+template <bool IsWideIndex, bool UseHeap, typename FilterFn, typename DistanceFn, typename Visitor>
+bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
+                                        size_t iMaxResults,
+                                        double iMaxDistance,
+                                        const FilterFn& iFilterFn,
+                                        const DistanceFn& iDistanceFn,
+                                        Visitor& iVisitorFn) const {
   static constexpr auto kDefaultDistFn = std::is_same<typename std::decay<DistanceFn>::type, DefaultDistanceFn>::value;
   static constexpr auto kDefaultFilterFn = std::is_same<typename std::decay<FilterFn>::type, DefaultFilterFn>::value;
+  static constexpr auto kDefaultVisitorFn = std::is_same<typename std::decay<Visitor>::type, DefaultVisitor>::value;
   // The bound inside counts every item under a node, so a filter that rejects some of them, or
   // a metric that cannot say where a box ends, both invalidate it
   static constexpr auto kCanBound = kDefaultDistFn && kDefaultFilterFn;
+  // Whether we can return all results without further filtering or distance checks
+  static constexpr auto kCanReturnAll = kCanBound && kDefaultVisitorFn;
   // A custom metric owns its units, so its threshold is taken as given; the built-in one
   // compares squared distances to keep the square root out of the traversal
   const auto wThreshold = kDefaultDistFn ? iMaxDistance * iMaxDistance : iMaxDistance;
 
   if (!canDoNeighbors(iPoint, iMaxResults, iDistanceFn, iMaxDistance, wThreshold)) {
-    return {};
+    return true;
   }
 
   const auto wNumItems = numItems();
   const auto wNodeSize = nodeSize();
-  const auto wReturnAll = kCanBound && iMaxResults >= wNumItems &&
+  const auto wReturnAll = kCanReturnAll && iMaxResults >= wNumItems &&
                           (iMaxDistance >= gMaxDistance ||
                            detail::computeMaxDistanceSquared(iPoint, mBounds) <= wThreshold);
   std::vector<IndexDistance> wQueue;
   wQueue.reserve(wReturnAll ? wNumItems : (wNodeSize << 2U));
-  std::vector<size_t> wResults;
-  wResults.reserve(std::min(wNumItems, iMaxResults));
+
+  if (kDefaultVisitorFn) {
+    auto& wResults = detail::bit_cast<const DefaultVisitor*>(&iVisitorFn)->mResults;
+    wResults.reserve(std::min(wNumItems, iMaxResults));
+  }
 
   if (wReturnAll) {
     for (size_t wPosition = 0UL; wPosition < wNumItems; ++wPosition) {
@@ -1828,13 +1910,15 @@ std::vector<size_t> Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& i
     std::sort(wQueue.begin(), wQueue.end());
 
     for (auto wItem = wQueue.rbegin(); wItem != wQueue.rend(); ++wItem) {
-      wResults.push_back(wItem->mId);
+      if (!iVisitorFn(wItem->mId, mBoxes[0], wItem->mDistance)) {
+        return false;
+      }
     }
 
-    return wResults;
+    return true;
   }
 
-  // Wanting a single result makes the closest leaf seen so far a valid bound: nothing
+  // Wanting a single result makes the closest leaf accepted so far a valid bound: nothing
   // farther away can displace it, so anything beyond it need not be queued at all
   const auto wTrackNearest = iMaxResults == 1UL;
   // Every item under a node sits inside that node's box, so once a subtree is known to hold at
@@ -1859,7 +1943,7 @@ std::vector<size_t> Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& i
 
       for (auto wPosition = wNodeIndex; wPosition < wEnd; ++wPosition) {
         const auto wDistance = static_cast<double>(iDistanceFn(iPoint, mBoxes[wPosition]));
-        wQueue.emplace_back((getIndex<IsWideIndex>(wPosition) << 1U) + wIsLeaf, wDistance);
+        wQueue.emplace_back((wPosition << 1U) + wIsLeaf, wDistance);
         // ties pop newest first, so follow the last tied child just as the traversal would
         const auto wIsBetter = wDistance <= wBestDist;
         wBestDist = wIsBetter ? wDistance : wBestDist;
@@ -1871,7 +1955,7 @@ std::vector<size_t> Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& i
         break;
       }
 
-      wNodeIndex = wQueue[wBestSlot].mId >> 3U;
+      wNodeIndex = getIndex<IsWideIndex>(wQueue[wBestSlot].mId >> 1U) >> 2U;
       wQueue.erase(wQueue.begin() + static_cast<ptrdiff_t>(wBestSlot));
     }
 
@@ -1881,29 +1965,34 @@ std::vector<size_t> Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& i
     wQueue.erase(std::remove_if(wQueue.begin(), wQueue.end(), wOutOfBounds), wQueue.end());
     std::sort(wQueue.begin(), wQueue.end());
   } else {
-    wQueue.emplace_back((mBoxes.size() - 1UL) << 3U, 0.0);
+    wQueue.emplace_back((mBoxes.size() - 1UL) << 1U, 0.0);
   }
 
   if (wQueue.empty()) {
-    return wResults;
+    return true;
   }
 
-  auto wId = wQueue.back().mId;
+  size_t wNumResults = 0UL;
+  auto wEntry = wQueue.back();
   wQueue.pop_back();
 
   while (true) {
     const auto wQueueSize = wQueue.size();
 
-    if (wId & 1U) {
-      wResults.push_back(wId >> 1U);
+    if (wEntry.mId & 1U) {
+      const auto wPosition = wEntry.mId >> 1U;  // 1 undo indexing
+      if (!iVisitorFn(getIndex<IsWideIndex>(wPosition), mBoxes[wPosition], wEntry.mDistance)) {
+        return false;
+      }
+      ++wNumResults;
     } else {
-      const auto wNodeIndex = wId >> 3U;  // 1 undo indexing + 2 for binary compatibility with JS
+      const auto wNodeIndex = getIndex<IsWideIndex>(wEntry.mId >> 1U) >> 2U;
       detail::prefetchNode(&mBoxes[wNodeIndex], std::min(wNodeSize, mBoxes.size() - wNodeIndex));
       // If the next queued entry is a subtree, overlap its fetch with this node scan
       if (!wTrackNearest && !wQueue.empty()) {
         const auto wNextId = UseHeap ? wQueue.front().mId : wQueue.back().mId;
         if ((wNextId & 1U) == 0U) {
-          const auto wNextIndex = wNextId >> 3U;
+          const auto wNextIndex = getIndex<IsWideIndex>(wNextId >> 1U) >> 2U;
           detail::prefetchNode(&mBoxes[wNextIndex], std::min(wNodeSize, mBoxes.size() - wNextIndex));
         }
       }
@@ -1927,7 +2016,7 @@ std::vector<size_t> Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& i
             continue;
           }
 
-          wQueue.emplace_back((wIndex << 1U) + !wIsInternalNode, wDistance);
+          wQueue.emplace_back((wPosition << 1U) + !wIsInternalNode, wDistance);
           wBound = wCanTightenNearest ? wDistance : wBound;
           wBound = wCanTighten && wPosition != wLastAtLevel
                        ? std::min(wBound, detail::computeMaxDistanceSquared(iPoint, mBoxes[wPosition]))
@@ -1936,7 +2025,7 @@ std::vector<size_t> Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& i
       }
     }
 
-    if (wQueue.empty() || wResults.size() >= iMaxResults) {
+    if (wQueue.empty() || wNumResults >= iMaxResults) {
       break;
     }
 
@@ -1951,11 +2040,39 @@ std::vector<size_t> Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& i
       std::inplace_merge(wQueue.begin(), wMid, wQueue.end());
     }
 
-    wId = wQueue.back().mId;
+    wEntry = wQueue.back();
     wQueue.pop_back();
   }
 
-  return wResults;
+  return true;
+}
+
+template <typename ArrayType>
+template <typename Visitor, typename FilterFn, typename DistanceFn>
+auto Flatbush<ArrayType>::neighbors(Visitor&& iVisitorFn,
+                                    const Point<ArrayType>& iPoint,
+                                    size_t iMaxResults,
+                                    double iMaxDistance,
+                                    const FilterFn& iFilterFn,
+                                    const DistanceFn& iDistanceFn) const -> NeighborsVisitedResultFrom<Visitor> {
+  static constexpr auto kWideIndex = true;
+  static constexpr auto kUseHeap = true;
+  static constexpr auto kMergeThreshold = 128UL * 1024UL;
+  const auto wNeedHeap = std::min(iMaxResults, numItems()) > kMergeThreshold;
+
+  if (mIsWideIndex) {
+    if (wNeedHeap) {
+      return neighborsImpl<kWideIndex, kUseHeap>(iPoint, iMaxResults, iMaxDistance, iFilterFn, iDistanceFn, iVisitorFn);
+    }
+
+    return neighborsImpl<kWideIndex, !kUseHeap>(iPoint, iMaxResults, iMaxDistance, iFilterFn, iDistanceFn, iVisitorFn);
+  }
+
+  if (wNeedHeap) {
+    return neighborsImpl<!kWideIndex, kUseHeap>(iPoint, iMaxResults, iMaxDistance, iFilterFn, iDistanceFn, iVisitorFn);
+  }
+
+  return neighborsImpl<!kWideIndex, !kUseHeap>(iPoint, iMaxResults, iMaxDistance, iFilterFn, iDistanceFn, iVisitorFn);
 }
 
 template <typename ArrayType>
@@ -1969,20 +2086,24 @@ std::vector<size_t> Flatbush<ArrayType>::neighbors(const Point<ArrayType>& iPoin
   static constexpr auto kUseHeap = true;
   static constexpr auto kMergeThreshold = 128UL * 1024UL;
   const auto wNeedHeap = std::min(iMaxResults, numItems()) > kMergeThreshold;
+  std::vector<size_t> wResults;
+  DefaultVisitor wVisitor { wResults };
 
   if (mIsWideIndex) {
     if (wNeedHeap) {
-      return neighborsImpl<kWideIndex, kUseHeap>(iPoint, iMaxResults, iMaxDistance, iFilterFn, iDistanceFn);
+      neighborsImpl<kWideIndex, kUseHeap>(iPoint, iMaxResults, iMaxDistance, iFilterFn, iDistanceFn, wVisitor);
+    } else {
+      neighborsImpl<kWideIndex, !kUseHeap>(iPoint, iMaxResults, iMaxDistance, iFilterFn, iDistanceFn, wVisitor);
     }
-
-    return neighborsImpl<kWideIndex, !kUseHeap>(iPoint, iMaxResults, iMaxDistance, iFilterFn, iDistanceFn);
+  } else {
+    if (wNeedHeap) {
+      neighborsImpl<!kWideIndex, kUseHeap>(iPoint, iMaxResults, iMaxDistance, iFilterFn, iDistanceFn, wVisitor);
+    } else {
+      neighborsImpl<!kWideIndex, !kUseHeap>(iPoint, iMaxResults, iMaxDistance, iFilterFn, iDistanceFn, wVisitor);
+    }
   }
 
-  if (wNeedHeap) {
-    return neighborsImpl<!kWideIndex, kUseHeap>(iPoint, iMaxResults, iMaxDistance, iFilterFn, iDistanceFn);
-  }
-
-  return neighborsImpl<!kWideIndex, !kUseHeap>(iPoint, iMaxResults, iMaxDistance, iFilterFn, iDistanceFn);
+  return wResults;
 }
 }  // namespace flatbush
 
