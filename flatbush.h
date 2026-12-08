@@ -1864,19 +1864,8 @@ template <typename FilterFn>
 std::vector<size_t> Flatbush<ArrayType>::search(const Box<ArrayType>& iBounds,
                                                 const FilterFn& iFilterFn,
                                                 size_t iMaxResults) const {
-  if (iMaxResults == 0UL || !canDoSearch(iBounds)) {
-    return {};
-  }
-
   std::vector<size_t> wResults;
-  DefaultVisitor wVisitor { wResults };
-
-  if (mIsWideIndex) {
-    searchImpl<true>(iBounds, iFilterFn, iMaxResults, wVisitor);
-  } else {
-    searchImpl<false>(iBounds, iFilterFn, iMaxResults, wVisitor);
-  }
-
+  static_cast<void>(search(DefaultVisitor { wResults }, iBounds, iFilterFn, iMaxResults));
   return wResults;
 }
 
@@ -2104,27 +2093,8 @@ std::vector<size_t> Flatbush<ArrayType>::neighbors(const Point<ArrayType>& iPoin
                                                    double iMaxDistance,
                                                    const FilterFn& iFilterFn,
                                                    const DistanceFn& iDistanceFn) const {
-  static constexpr auto kWideIndex = true;
-  static constexpr auto kUseHeap = true;
-  static constexpr auto kMergeThreshold = 128UL * 1024UL;
-  const auto wNeedHeap = std::min(iMaxResults, numItems()) > kMergeThreshold;
   std::vector<size_t> wResults;
-  DefaultVisitor wVisitor { wResults };
-
-  if (mIsWideIndex) {
-    if (wNeedHeap) {
-      neighborsImpl<kWideIndex, kUseHeap>(iPoint, iMaxResults, iMaxDistance, iFilterFn, iDistanceFn, wVisitor);
-    } else {
-      neighborsImpl<kWideIndex, !kUseHeap>(iPoint, iMaxResults, iMaxDistance, iFilterFn, iDistanceFn, wVisitor);
-    }
-  } else {
-    if (wNeedHeap) {
-      neighborsImpl<!kWideIndex, kUseHeap>(iPoint, iMaxResults, iMaxDistance, iFilterFn, iDistanceFn, wVisitor);
-    } else {
-      neighborsImpl<!kWideIndex, !kUseHeap>(iPoint, iMaxResults, iMaxDistance, iFilterFn, iDistanceFn, wVisitor);
-    }
-  }
-
+  static_cast<void>(neighbors(DefaultVisitor { wResults }, iPoint, iMaxResults, iMaxDistance, iFilterFn, iDistanceFn));
   return wResults;
 }
 }  // namespace flatbush
