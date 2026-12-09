@@ -31,7 +31,6 @@ SOFTWARE.
 #include <cstdint>      // for uint32_t, uint8_t, uint16_t, int16_t, int32_t, int8_t
 #include <cstring>      // for size_t, memcpy
 #include <limits>       // for numeric_limits
-#include <queue>        // for priority_queue
 #include <stdexcept>    // for invalid_argument
 #include <string>       // for operator+, to_string, allocator, basic_string, char_traits, string
 #include <type_traits>  // for enable_if, is_same, false_type, integral_constant
