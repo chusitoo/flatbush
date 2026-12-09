@@ -215,6 +215,16 @@ inline Type readUnaligned(const uint8_t* iData) noexcept {
   return wValue;
 }
 
+template <typename Type>
+inline typename std::enable_if<std::is_floating_point<Type>::value, bool>::type isNan(Type iValue) noexcept {
+  return std::isnan(iValue);
+}
+
+template <typename Type>
+constexpr typename std::enable_if<!std::is_floating_point<Type>::value, bool>::type isNan(Type) noexcept {
+  return false;
+}
+
 template <typename MaskType>
 inline
     typename std::enable_if<std::is_unsigned<MaskType>::value && (sizeof(MaskType) <= sizeof(uint32_t)), size_t>::type
@@ -1197,16 +1207,8 @@ class Flatbush {
   static constexpr auto kIsPacked = true;
 
   inline bool canDoSearch(const Box<ArrayType>& iBounds) const noexcept {
-#if defined(_WIN32) || defined(_WIN64)
-    // On Windows, isnan throws on anything that is not float, double or long double
-    const auto wIsNanBounds = (std::isnan(static_cast<double>(iBounds.mMinX)) ||
-                               std::isnan(static_cast<double>(iBounds.mMinY)) ||
-                               std::isnan(static_cast<double>(iBounds.mMaxX)) ||
-                               std::isnan(static_cast<double>(iBounds.mMaxY)));
-#else
-    const auto wIsNanBounds = (std::isnan(iBounds.mMinX) || std::isnan(iBounds.mMinY) || std::isnan(iBounds.mMaxX) ||
-                               std::isnan(iBounds.mMaxY));
-#endif
+    const auto wIsNanBounds = detail::isNan(iBounds.mMinX) || detail::isNan(iBounds.mMinY) ||
+                              detail::isNan(iBounds.mMaxX) || detail::isNan(iBounds.mMaxY);
 
     return !wIsNanBounds && iBounds.mMaxX >= mBounds.mMinX && iBounds.mMinX <= mBounds.mMaxX &&
            iBounds.mMaxY >= mBounds.mMinY && iBounds.mMinY <= mBounds.mMaxY;
@@ -1218,13 +1220,7 @@ class Flatbush {
                              const DistanceFn& iDistanceFn,
                              double iMaxDistance,
                              double iThreshold) const {
-#if defined(_WIN32) || defined(_WIN64)
-    // On Windows, isnan throws on anything that is not float, double or long double
-    const auto wIsNanPoint = (std::isnan(static_cast<double>(iPoint.mX)) || std::isnan(static_cast<double>(iPoint.mY)));
-#else
-    const auto wIsNanPoint = (std::isnan(iPoint.mX) || std::isnan(iPoint.mY));
-#endif
-
+    const auto wIsNanPoint = detail::isNan(iPoint.mX) || detail::isNan(iPoint.mY);
     const auto wDistance = static_cast<double>(iDistanceFn(iPoint, mBounds));
 
     return !wIsNanPoint && iMaxResults != 0UL && iMaxDistance >= 0.0 && !std::isnan(wDistance) &&
