@@ -490,7 +490,6 @@ FLATBUSH_CONSTEXPR_14 inline double computeMaxDistanceSquared(const Point<ArrayT
 static constexpr auto kShuffleUnpackLo = _MM_SHUFFLE(1, 0, 1, 0);
 static constexpr auto kShuffleUnpackHi = _MM_SHUFFLE(3, 2, 3, 2);
 static constexpr auto kShuffleBlendMinMax = _MM_SHUFFLE(3, 2, 1, 0);
-static constexpr auto kShuffleExchange01 = _MM_SHUFFLE2(0, 1);
 static const auto kOffset32 = _mm_set1_epi32(std::numeric_limits<int32_t>::min());
 static const auto kUnsignedBiasPd = _mm_set1_pd(2147483648.0);
 static const auto kZeroPd = _mm_setzero_pd();
@@ -596,15 +595,8 @@ inline double computeDistanceSquaredPd(__m128d iBoxMin, __m128d iBoxMax, __m128d
   // Compute axis distances - using max to clamp to zero
   const auto wDist = _mm_max_pd(kZeroPd, _mm_max_pd(_mm_sub_pd(iBoxMin, iPoint), _mm_sub_pd(iPoint, iBoxMax)));
   // Square and sum
-#if FLATBUSH_USE_SIMD >= FLATBUSH_USE_SSE4
-  const auto wResult = _mm_dp_pd(wDist, wDist, 0x31);
-#elif FLATBUSH_USE_SIMD >= FLATBUSH_USE_SSE3
   const auto wDistSq = _mm_mul_pd(wDist, wDist);
-  const auto wResult = _mm_hadd_pd(wDistSq, wDistSq);
-#else
-  const auto wDistSq = _mm_mul_pd(wDist, wDist);
-  const auto wResult = _mm_add_pd(wDistSq, _mm_shuffle_pd(wDistSq, wDistSq, kShuffleExchange01));
-#endif
+  const auto wResult = _mm_add_sd(wDistSq, _mm_unpackhi_pd(wDistSq, wDistSq));
   return _mm_cvtsd_f64(wResult);
 }
 
