@@ -1657,6 +1657,7 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
     wResults.reserve(std::min(iMaxResults, detail::approximateResultsSize(mBounds, iBounds, wNumItems)));
   }
 
+  // Emit a contiguous leaf range known to lie inside the query box
   const auto wVisitContained = [&](size_t iStart, size_t iEnd) -> bool {
     if (kDefaultFilterFn && kDefaultVisitorFn) {
       auto& wResults = detail::bit_cast<const DefaultVisitor*>(&iVisitorFn)->mResults;
@@ -1680,10 +1681,12 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
     return true;
   };
 
+  // Fast path: query covers the entire index, so every item matches
   if (detail::boxContains(iBounds, mBounds)) {
     return wVisitContained(0UL, wNumItems);
   }
 
+  // Depth-first traversal from the root
   const auto wNodeSize = nodeSize();
   std::vector<size_t> wQueue;
   wQueue.reserve(wNodeSize << 2U);
@@ -1724,10 +1727,12 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
     }
 
     if (wContained) {
+      // Contained range: emit all leaves without further intersection checks
       if (!wVisitContained(wNodeIndex, wEnd)) {
         return false;
       }
     } else if (wIsInternalNode) {
+      // Internal node: enqueue intersecting children, tagging fully contained ones
       for (size_t wPosition = wNodeIndex; wPosition < wEnd; ++wPosition) {
         if (detail::boxesIntersect(iBounds, mBoxes[wPosition])) {
           const auto wChildContained = detail::boxContains(iBounds, mBoxes[wPosition]);
@@ -1741,6 +1746,7 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
         }
       }
     } else {
+      // Leaf node: test intersections in 64-item bitmask batches, then filter and visit hits
       for (auto wStart = wNodeIndex; wStart < wEnd && wNumResults < iMaxResults;) {
         // Cap candidates by remaining result slots so the filter loop needs no limit check.
         const auto wCount = std::min({ kIntersectMaskSize, wEnd - wStart, iMaxResults - wNumResults });
@@ -1843,6 +1849,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
     wResults.reserve(std::min(wNumItems, iMaxResults));
   }
 
+  // Fast path: every item qualifies, so score and sort all leaves directly without tree traversal
   if (wReturnAll) {
     for (size_t wPosition = 0UL; wPosition < wNumItems; ++wPosition) {
       wQueue.emplace_back(getIndex<IsWideIndex>(wPosition),
@@ -1907,6 +1914,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
     wQueue.erase(std::remove_if(wQueue.begin(), wQueue.end(), wOutOfBounds), wQueue.end());
     std::sort(wQueue.begin(), wQueue.end());
   } else {
+    // Seed traversal with the root node
     wQueue.emplace_back((mBoxes.size() - 1UL) << 1U, 0.0);
   }
 
@@ -1914,6 +1922,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
     return true;
   }
 
+  // Best-first traversal: always emit or expand the closest queued entry
   size_t wNumResults = 0UL;
   auto wEntry = wQueue.back();
   wQueue.pop_back();
@@ -1922,12 +1931,14 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
     const auto wQueueSize = wQueue.size();
 
     if (wEntry.mId & 1U) {
+      // Leaf item: emit directly to the visitor
       const auto wPosition = wEntry.mId >> 1U;  // 1 undo indexing
       if (!iVisitorFn(getIndex<IsWideIndex>(wPosition), mBoxes[wPosition], wEntry.mDistance)) {
         return false;
       }
       ++wNumResults;
     } else {
+      // Node entry: prefetch and enqueue children within the current distance bound
       const auto wNodeIndex = getIndex<IsWideIndex>(wEntry.mId >> 1U) >> 2U;
       detail::prefetchNode(&mBoxes[wNodeIndex], std::min(wNodeSize, mBoxes.size() - wNodeIndex));
       // If the next queued entry is a subtree, overlap its fetch with this node scan
@@ -1971,6 +1982,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
       break;
     }
 
+    // Restore queue ordering (heap for large k, sorted merge for small k) and advance to the next entry
     if (UseHeap) {
       for (auto wSize = wQueueSize + 1UL; wSize <= wQueue.size(); ++wSize) {
         std::push_heap(wQueue.begin(), wQueue.begin() + static_cast<ptrdiff_t>(wSize));
