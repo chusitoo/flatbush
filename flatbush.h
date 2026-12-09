@@ -1674,13 +1674,15 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
     wResults.reserve(std::min(iMaxResults, detail::approximateResultsSize(mBounds, iBounds, wNumItems)));
   }
 
-  if (detail::boxContains(iBounds, mBounds)) {
+  const auto wVisitContained = [&](size_t iStart, size_t iEnd) -> bool {
     if (kDefaultFilterFn && kDefaultVisitorFn) {
       auto& wResults = detail::bit_cast<const DefaultVisitor*>(&iVisitorFn)->mResults;
-      const auto wBegin = indexes<IsWideIndex>();
-      wResults.insert(wResults.end(), wBegin, wBegin + std::min(wNumItems, iMaxResults));
+      const auto wBegin = indexes<IsWideIndex>() + iStart;
+      const auto wCopyCount = std::min(iEnd - iStart, iMaxResults - wNumResults);
+      wResults.insert(wResults.end(), wBegin, wBegin + wCopyCount);
+      wNumResults += wCopyCount;
     } else {
-      for (size_t wPosition = 0UL; wPosition < wNumItems && wNumResults < iMaxResults; ++wPosition) {
+      for (size_t wPosition = iStart; wPosition < iEnd && wNumResults < iMaxResults; ++wPosition) {
         const auto wIndex = getIndex<IsWideIndex>(wPosition);
 
         if (iFilterFn(wIndex, mBoxes[wPosition])) {
@@ -1693,6 +1695,10 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
     }
 
     return true;
+  };
+
+  if (detail::boxContains(iBounds, mBounds)) {
+    return wVisitContained(0UL, wNumItems);
   }
 
   const auto wNodeSize = nodeSize();
@@ -1735,23 +1741,8 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
     }
 
     if (wContained) {
-      if (kDefaultFilterFn && kDefaultVisitorFn) {
-        auto& wResults = detail::bit_cast<const DefaultVisitor*>(&iVisitorFn)->mResults;
-        const auto wBegin = indexes<IsWideIndex>() + wNodeIndex;
-        const auto wCopyCount = std::min(wEnd - wNodeIndex, iMaxResults - wNumResults);
-        wResults.insert(wResults.end(), wBegin, wBegin + wCopyCount);
-        wNumResults += wCopyCount;
-      } else {
-        for (size_t wPosition = wNodeIndex; wPosition < wEnd && wNumResults < iMaxResults; ++wPosition) {
-          const auto wIndex = getIndex<IsWideIndex>(wPosition);
-
-          if (iFilterFn(wIndex, mBoxes[wPosition])) {
-            ++wNumResults;
-            if (!iVisitorFn(wIndex, mBoxes[wPosition])) {
-              return false;
-            }
-          }
-        }
+      if (!wVisitContained(wNodeIndex, wEnd)) {
+        return false;
       }
     } else if (wIsInternalNode) {
       for (size_t wPosition = wNodeIndex; wPosition < wEnd; ++wPosition) {
