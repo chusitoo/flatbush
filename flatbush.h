@@ -369,60 +369,17 @@ FLATBUSH_CONSTEXPR_14 inline uint32_t HilbertXYToIndex(uint32_t x, uint32_t y) n
   return (Interleave(i1) << 1U) | Interleave(i0);
 }
 
-// Template specialization for the supported array types
-template <typename Type, typename...>
-struct is_contained : std::false_type {};
-
-template <typename Type, typename Head, typename... Tail>
-struct is_contained<Type, Head, Tail...>
-    : std::integral_constant<bool, std::is_same<Type, Head>::value || is_contained<Type, Tail...>::value> {};
-
 template <typename ArrayType>
-constexpr typename std::enable_if<std::is_same<ArrayType, int8_t>::value, uint8_t>::type arrayTypeIndex() noexcept {
-  return 0;
-}
-
-template <typename ArrayType>
-constexpr typename std::enable_if<std::is_same<ArrayType, uint8_t>::value, uint8_t>::type arrayTypeIndex() noexcept {
-  return 1;
-}
-
-template <typename ArrayType>
-constexpr typename std::enable_if<std::is_same<ArrayType, int16_t>::value, uint8_t>::type arrayTypeIndex() noexcept {
-  return 3;
-}
-
-template <typename ArrayType>
-constexpr typename std::enable_if<std::is_same<ArrayType, uint16_t>::value, uint8_t>::type arrayTypeIndex() noexcept {
-  return 4;
-}
-
-template <typename ArrayType>
-constexpr typename std::enable_if<std::is_same<ArrayType, int32_t>::value, uint8_t>::type arrayTypeIndex() noexcept {
-  return 5;
-}
-
-template <typename ArrayType>
-constexpr typename std::enable_if<std::is_same<ArrayType, uint32_t>::value, uint8_t>::type arrayTypeIndex() noexcept {
-  return 6;
-}
-
-template <typename ArrayType>
-constexpr typename std::enable_if<std::is_same<ArrayType, float>::value, uint8_t>::type arrayTypeIndex() noexcept {
-  return 7;
-}
-
-template <typename ArrayType>
-constexpr typename std::enable_if<std::is_same<ArrayType, double>::value, uint8_t>::type arrayTypeIndex() noexcept {
-  return 8;
-}
-
-template <typename ArrayType>
-constexpr typename std::enable_if<
-    !is_contained<ArrayType, int8_t, uint8_t, int16_t, uint16_t, int32_t, uint32_t, float, double>::value,
-    uint8_t>::type
-arrayTypeIndex() noexcept {
-  return gInvalidArrayType;
+constexpr uint8_t arrayTypeIndex() noexcept {
+  return std::is_same<ArrayType, int8_t>::value     ? uint8_t { 0 }
+         : std::is_same<ArrayType, uint8_t>::value  ? uint8_t { 1 }
+         : std::is_same<ArrayType, int16_t>::value  ? uint8_t { 3 }
+         : std::is_same<ArrayType, uint16_t>::value ? uint8_t { 4 }
+         : std::is_same<ArrayType, int32_t>::value  ? uint8_t { 5 }
+         : std::is_same<ArrayType, uint32_t>::value ? uint8_t { 6 }
+         : std::is_same<ArrayType, float>::value    ? uint8_t { 7 }
+         : std::is_same<ArrayType, double>::value   ? uint8_t { 8 }
+                                                    : gInvalidArrayType;
 }
 
 template <typename ArrayType>
