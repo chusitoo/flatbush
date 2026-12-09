@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796787233398,
+  "lastUpdate": 1796787614757,
   "repoUrl": "https://github.com/chusitoo/flatbush",
   "entries": {
     "Benchmark": [
@@ -20474,6 +20474,72 @@ window.BENCHMARK_DATA = {
             "value": 94323941.42856993,
             "unit": "ns/iter",
             "extra": "iterations: 7\ncpu: 94319558.00000009 ns\nthreads: 1"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "chusitoo@gmail.com",
+            "name": "Alex Emirov",
+            "username": "chusitoo"
+          },
+          "committer": {
+            "email": "chusitoo@gmail.com",
+            "name": "Alex Emirov",
+            "username": "chusitoo"
+          },
+          "distinct": true,
+          "id": "04204221474aab9988b8697985ccde05e2a931db",
+          "message": "Add isNan utility functions and simplify NaN checks in canDoSearch",
+          "timestamp": "2026-12-09T03:33:17Z",
+          "tree_id": "65335f40262e34559ad9c0d17b6c9856a98fa3ab",
+          "url": "https://github.com/chusitoo/flatbush/commit/04204221474aab9988b8697985ccde05e2a931db"
+        },
+        "date": 1796787613020,
+        "tool": "googlecpp",
+        "benches": [
+          {
+            "name": "BM_Index1M",
+            "value": 62716588.18181824,
+            "unit": "ns/iter",
+            "extra": "iterations: 11\ncpu: 62708481.18181817 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Search10Percent",
+            "value": 44474266.187499724,
+            "unit": "ns/iter",
+            "extra": "iterations: 16\ncpu: 44470771.99999999 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Search1Percent",
+            "value": 14283579.190476188,
+            "unit": "ns/iter",
+            "extra": "iterations: 42\ncpu: 14279205.619047625 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Search001Percent",
+            "value": 1367442.0019455263,
+            "unit": "ns/iter",
+            "extra": "iterations: 514\ncpu: 1367186.5953307396 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Neighbors100",
+            "value": 14325076.914893636,
+            "unit": "ns/iter",
+            "extra": "iterations: 47\ncpu: 14324526.978723409 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_NeighborsAll",
+            "value": 76182308.50000085,
+            "unit": "ns/iter",
+            "extra": "iterations: 8\ncpu: 76177581.00000004 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Neighbors1",
+            "value": 127280378.83333343,
+            "unit": "ns/iter",
+            "extra": "iterations: 6\ncpu: 127266166.66666664 ns\nthreads: 1"
           }
         ]
       }
