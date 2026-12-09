@@ -1323,7 +1323,6 @@ class Flatbush {
   // pick appropriate index view
   bool mIsWideIndex = false;
   // box stuff
-  size_t mPosition = 0;
   std::vector<size_t> mLevelBounds;
   Box<ArrayType> mBounds;
 };
@@ -1378,9 +1377,8 @@ void Flatbush<ArrayType>::init(bool iIsPacked) {
   mBoxes = { detail::bit_cast<Box<ArrayType>*>(wBase + gHeaderByteSize), wNumNodes };
   mIndexes = wBase + gHeaderByteSize + wNodesByteSize;
 
-  // Already-packed bytes leave nothing to fill in, so the tree starts out complete
+  // Already-packed bytes already carry the root bounds in the final box
   if (iIsPacked && wNumNodes > 0UL) {
-    mPosition = wNumNodes;
     mBounds = mBoxes[wNumNodes - 1UL];
   }
 }
@@ -1390,16 +1388,15 @@ template <bool IsWideIndex>
 void Flatbush<ArrayType>::pack() {
   const auto wNumItems = numItems();
 
-  while (mPosition < wNumItems) {
-    setIndex<IsWideIndex>(mPosition, mPosition);
-    detail::updateBounds(mBounds, mBoxes[mPosition]);
-    ++mPosition;
+  for (size_t wPosition = 0UL; wPosition < wNumItems; ++wPosition) {
+    setIndex<IsWideIndex>(wPosition, wPosition);
+    detail::updateBounds(mBounds, mBoxes[wPosition]);
   }
 
   const auto wNodeSize = nodeSize();
 
   if (wNumItems <= wNodeSize) {
-    mBoxes[mPosition++] = mBounds;
+    mBoxes[wNumItems] = mBounds;
     return;
   }
 
@@ -1417,7 +1414,7 @@ void Flatbush<ArrayType>::pack() {
                       wSortStack);
   }
 
-  for (size_t wIdx = 0UL, wPosition = 0UL; wIdx < mLevelBounds.size() - 1UL; ++wIdx) {
+  for (size_t wIdx = 0UL, wPosition = 0UL, wParentPosition = wNumItems; wIdx < mLevelBounds.size() - 1UL; ++wIdx) {
     const auto wEnd = mLevelBounds[wIdx];
 
     // generate a parent node for each block of consecutive <nodeSize> nodes
@@ -1431,8 +1428,8 @@ void Flatbush<ArrayType>::pack() {
       }
 
       // add the new node to the tree data
-      setIndex<IsWideIndex>(mPosition, wNodeIndex);
-      mBoxes[mPosition++] = wNodeBox;
+      setIndex<IsWideIndex>(wParentPosition, wNodeIndex);
+      mBoxes[wParentPosition++] = wNodeBox;
     }
   }
 }
