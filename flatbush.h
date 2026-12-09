@@ -805,9 +805,9 @@ class FlatbushBuilder {
 
  private:
   static void validate(const uint8_t* iData, size_t iSize);
-  FLATBUSH_NODISCARD static bool validateLeafItems(const uint8_t* iIndexes,
-                                                   size_t iNumNodes,
-                                                   uint32_t iNumItems) noexcept;
+  template <typename IndexType>
+  FLATBUSH_NODISCARD static bool validateLeafItems(const uint8_t* iIndexes, uint32_t iNumItems) noexcept;
+  template <typename IndexType>
   FLATBUSH_NODISCARD static bool validateInternalNodes(const uint8_t* iIndexes,
                                                        size_t iNumNodes,
                                                        uint32_t iNumItems,
@@ -934,24 +934,26 @@ void FlatbushBuilder<ArrayType>::validate(const uint8_t* iData, size_t iSize) {
   const auto wNumNodes = wPayloadSize / (wIsWideIndex ? kWideNodeByteSize : kNarrowNodeByteSize);
   const auto wIndexes = iData + gHeaderByteSize + wNumNodes * kBoxByteSize;
 
-  if (!validateLeafItems(wIndexes, wNumNodes, wNumItems)) {
+  if (wIsWideIndex ? !validateLeafItems<WideIndexType>(wIndexes, wNumItems)
+                   : !validateLeafItems<NarrowIndexType>(wIndexes, wNumItems)) {
     throw std::invalid_argument("Data contains an invalid leaf item index.");
   }
 
-  if (!validateInternalNodes(wIndexes, wNumNodes, wNumItems, wNodeSize)) {
+  if (wIsWideIndex ? !validateInternalNodes<WideIndexType>(wIndexes, wNumNodes, wNumItems, wNodeSize)
+                   : !validateInternalNodes<NarrowIndexType>(wIndexes, wNumNodes, wNumItems, wNodeSize)) {
     throw std::invalid_argument("Data contains an invalid internal node index.");
   }
 }
 
 template <typename ArrayType>
-bool FlatbushBuilder<ArrayType>::validateLeafItems(const uint8_t* iIndexes,
-                                                   size_t iNumNodes,
-                                                   uint32_t iNumItems) noexcept {
-  const auto wIsWideIndex = iNumNodes > gMaxNumNodes;
+template <typename IndexType>
+bool FlatbushBuilder<ArrayType>::validateLeafItems(const uint8_t* iIndexes, uint32_t iNumItems) noexcept {
   size_t wPosition = 0UL;
 
 #if defined(FLATBUSH_USE_SIMD)
-  if (wIsWideIndex) {
+  static constexpr auto kIsWideIndex = std::is_same<IndexType, WideIndexType>::value;
+
+  if (kIsWideIndex) {
     const auto wSignedNumItems = static_cast<int32_t>(iNumItems);
 #if FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX512
     const auto wLimit = _mm512_set1_epi32(wSignedNumItems);
@@ -1017,9 +1019,7 @@ bool FlatbushBuilder<ArrayType>::validateLeafItems(const uint8_t* iIndexes,
 #endif  // defined(FLATBUSH_USE_SIMD)
 
   for (; wPosition < iNumItems; ++wPosition) {
-    const size_t wLeafId = wIsWideIndex
-                               ? detail::readUnaligned<WideIndexType>(iIndexes + wPosition * gWideIndexSize)
-                               : detail::readUnaligned<NarrowIndexType>(iIndexes + wPosition * gNarrowIndexSize);
+    const size_t wLeafId = detail::readUnaligned<IndexType>(iIndexes + wPosition * sizeof(IndexType));
 
     if (wLeafId >= iNumItems) {
       return false;
@@ -1030,11 +1030,11 @@ bool FlatbushBuilder<ArrayType>::validateLeafItems(const uint8_t* iIndexes,
 }
 
 template <typename ArrayType>
+template <typename IndexType>
 bool FlatbushBuilder<ArrayType>::validateInternalNodes(const uint8_t* iIndexes,
                                                        size_t iNumNodes,
                                                        uint32_t iNumItems,
                                                        uint16_t iNodeSize) noexcept {
-  const auto wIsWideIndex = iNumNodes > gMaxNumNodes;
   size_t wChildStart = 0UL;
   size_t wChildEnd = iNumItems;
   size_t wParentIndex = iNumItems;
@@ -1044,7 +1044,9 @@ bool FlatbushBuilder<ArrayType>::validateInternalNodes(const uint8_t* iIndexes,
     auto wChildIndex = wChildStart;
 
 #if defined(FLATBUSH_USE_SIMD)
-    if (wIsWideIndex) {
+    static constexpr auto kIsWideIndex = std::is_same<IndexType, WideIndexType>::value;
+
+    if (kIsWideIndex) {
 #if FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX512
       const auto wOffsets = _mm512_mullo_epi32(detail::kLaneIndices32,
                                                _mm512_set1_epi32(static_cast<int32_t>(iNodeSize) * 4));
@@ -1117,10 +1119,7 @@ bool FlatbushBuilder<ArrayType>::validateInternalNodes(const uint8_t* iIndexes,
 
     for (; wChildIndex < wChildEnd; wChildIndex += iNodeSize, ++wParentIndex) {
       const size_t wExpectedIndex = wChildIndex << 2U;
-      const size_t wStoredIndex = wIsWideIndex
-                                      ? detail::readUnaligned<WideIndexType>(iIndexes + wParentIndex * gWideIndexSize)
-                                      : detail::readUnaligned<NarrowIndexType>(iIndexes +
-                                                                               wParentIndex * gNarrowIndexSize);
+      const size_t wStoredIndex = detail::readUnaligned<IndexType>(iIndexes + wParentIndex * sizeof(IndexType));
 
       if (wStoredIndex != wExpectedIndex) {
         return false;
