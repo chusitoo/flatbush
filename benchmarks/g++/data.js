@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796847700894,
+  "lastUpdate": 1796873769009,
   "repoUrl": "https://github.com/chusitoo/flatbush",
   "entries": {
     "Benchmark": [
@@ -20672,6 +20672,72 @@ window.BENCHMARK_DATA = {
             "value": 163326747.99999934,
             "unit": "ns/iter",
             "extra": "iterations: 4\ncpu: 163274671.49999997 ns\nthreads: 1"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "chusitoo@gmail.com",
+            "name": "Alex Emirov",
+            "username": "chusitoo"
+          },
+          "committer": {
+            "email": "chusitoo@gmail.com",
+            "name": "Alex Emirov",
+            "username": "chusitoo"
+          },
+          "distinct": true,
+          "id": "85dcda75a16c361abc502d4fe7ace3f27331938f",
+          "message": "Refactor SIMD comparison logic in sort into common lambda",
+          "timestamp": "2026-12-10T03:35:22Z",
+          "tree_id": "9bc9c265bf47a72f7b684ecfd3b94a86e3e10c7e",
+          "url": "https://github.com/chusitoo/flatbush/commit/85dcda75a16c361abc502d4fe7ace3f27331938f"
+        },
+        "date": 1796873767875,
+        "tool": "googlecpp",
+        "benches": [
+          {
+            "name": "BM_Index1M",
+            "value": 53305294.50000003,
+            "unit": "ns/iter",
+            "extra": "iterations: 12\ncpu: 53298982.75 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Search10Percent",
+            "value": 29546727.166666582,
+            "unit": "ns/iter",
+            "extra": "iterations: 24\ncpu: 29542273.29166667 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Search1Percent",
+            "value": 10445698.231883992,
+            "unit": "ns/iter",
+            "extra": "iterations: 69\ncpu: 10443432.91304348 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Search001Percent",
+            "value": 1086875.672667756,
+            "unit": "ns/iter",
+            "extra": "iterations: 611\ncpu: 1086418.4271685758 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Neighbors100",
+            "value": 10797489.984374909,
+            "unit": "ns/iter",
+            "extra": "iterations: 64\ncpu: 10796384.999999998 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_NeighborsAll",
+            "value": 62225386.89999978,
+            "unit": "ns/iter",
+            "extra": "iterations: 10\ncpu: 62220495.299999975 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Neighbors1",
+            "value": 94475685.7142853,
+            "unit": "ns/iter",
+            "extra": "iterations: 7\ncpu: 94474404.42857146 ns\nthreads: 1"
           }
         ]
       }
