@@ -1537,14 +1537,30 @@ void Flatbush<ArrayType>::sort(detail::HilbertValues& iValues,
 #if defined(FLATBUSH_USE_SIMD)
 #if FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX512
       static constexpr size_t kSortBatch = sizeof(__m512i) / sizeof(detail::HilbertValueType);
-      const auto wPivotVec512 = _mm512_set1_epi32(static_cast<int32_t>(wPivot));
+      const auto wPivotVec = _mm512_set1_epi32(static_cast<int32_t>(wPivot));
+      const auto wScanMask = [&](size_t iPos, bool iScanLeft) noexcept -> uint32_t {
+        const auto wVals = _mm512_loadu_si512(&iValues[iPos]);
+        return iScanLeft ? _mm512_cmp_epu32_mask(wPivotVec, wVals, _MM_CMPINT_LE)
+                         : _mm512_cmp_epu32_mask(wVals, wPivotVec, _MM_CMPINT_LE);
+      };
 #elif FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX2
       static constexpr size_t kSortBatch = sizeof(__m256i) / sizeof(detail::HilbertValueType);
-      const auto wPivotVecS256 = _mm256_xor_si256(_mm256_set1_epi32(static_cast<int32_t>(wPivot)),
-                                                  detail::kWideIndexBias);
+      const auto wPivotVec = _mm256_xor_si256(_mm256_set1_epi32(static_cast<int32_t>(wPivot)), detail::kWideIndexBias);
+      const auto wScanMask = [&](size_t iPos, bool iScanLeft) noexcept -> uint32_t {
+        const auto wVals = _mm256_xor_si256(_mm256_loadu_si256(detail::bit_cast<const __m256i*>(&iValues[iPos])),
+                                            detail::kWideIndexBias);
+        const auto wCmp = iScanLeft ? _mm256_cmpgt_epi32(wPivotVec, wVals) : _mm256_cmpgt_epi32(wVals, wPivotVec);
+        return ~static_cast<uint32_t>(_mm256_movemask_ps(_mm256_castsi256_ps(wCmp))) & 0xFFU;
+      };
 #else
       static constexpr size_t kSortBatch = sizeof(__m128i) / sizeof(detail::HilbertValueType);
-      const auto wPivotVecS128 = _mm_xor_si128(_mm_set1_epi32(static_cast<int32_t>(wPivot)), detail::kOffset32);
+      const auto wPivotVec = _mm_xor_si128(_mm_set1_epi32(static_cast<int32_t>(wPivot)), detail::kOffset32);
+      const auto wScanMask = [&](size_t iPos, bool iScanLeft) noexcept -> uint32_t {
+        const auto wVals = _mm_xor_si128(_mm_loadu_si128(detail::bit_cast<const __m128i*>(&iValues[iPos])),
+                                         detail::kOffset32);
+        const auto wCmp = iScanLeft ? _mm_cmpgt_epi32(wPivotVec, wVals) : _mm_cmpgt_epi32(wVals, wPivotVec);
+        return ~static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(wCmp))) & 0xFU;
+      };
 #endif
 #endif  // defined(FLATBUSH_USE_SIMD)
 
@@ -1552,21 +1568,7 @@ void Flatbush<ArrayType>::sort(detail::HilbertValues& iValues,
 #if defined(FLATBUSH_USE_SIMD)
         // SIMD-accelerated left scan: skip batches where all values < pivot
         for (auto wPos = wPivotLeft + 1; wPos + kSortBatch <= wPivotRight; wPos += kSortBatch, wPivotLeft = wPos - 1) {
-#if FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX512
-          const auto wVals = _mm512_loadu_si512(&iValues[wPos]);
-          const auto wMask = _mm512_cmp_epu32_mask(wVals, wPivotVec512, _MM_CMPINT_NLT);
-#elif FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX2
-          const auto wVals = _mm256_loadu_si256(detail::bit_cast<const __m256i*>(&iValues[wPos]));
-          const auto wMask = ~static_cast<unsigned>(_mm256_movemask_ps(_mm256_castsi256_ps(
-                                 _mm256_cmpgt_epi32(wPivotVecS256, _mm256_xor_si256(wVals, detail::kWideIndexBias))))) &
-                             0xFFU;
-#else
-          const auto wVals = _mm_loadu_si128(detail::bit_cast<const __m128i*>(&iValues[wPos]));
-          const auto wMask = ~static_cast<unsigned>(_mm_movemask_ps(_mm_castsi128_ps(
-                                 _mm_cmpgt_epi32(wPivotVecS128, _mm_xor_si128(wVals, detail::kOffset32))))) &
-                             0xFU;
-#endif
-          if (wMask) {
+          if (const auto wMask = wScanMask(wPos, true)) {
             wPivotLeft = wPos + detail::lowestSetBitIndex(wMask) - 1;
             break;
           }
@@ -1578,21 +1580,7 @@ void Flatbush<ArrayType>::sort(detail::HilbertValues& iValues,
         // SIMD-accelerated right scan: skip batches where all values > pivot
         for (auto wPos = wPivotRight - kSortBatch; wPivotRight > wPivotLeft + kSortBatch;
              wPos -= kSortBatch, wPivotRight -= kSortBatch) {
-#if FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX512
-          const auto wVals = _mm512_loadu_si512(detail::bit_cast<const __m512i*>(&iValues[wPos]));
-          const auto wMask = _mm512_cmp_epu32_mask(wVals, wPivotVec512, _MM_CMPINT_LE);
-#elif FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX2
-          const auto wVals = _mm256_loadu_si256(detail::bit_cast<const __m256i*>(&iValues[wPos]));
-          const auto wMask = ~static_cast<unsigned>(_mm256_movemask_ps(_mm256_castsi256_ps(
-                                 _mm256_cmpgt_epi32(_mm256_xor_si256(wVals, detail::kWideIndexBias), wPivotVecS256)))) &
-                             0xFFU;
-#else
-          const auto wVals = _mm_loadu_si128(detail::bit_cast<const __m128i*>(&iValues[wPos]));
-          const auto wMask = ~static_cast<unsigned>(_mm_movemask_ps(_mm_castsi128_ps(
-                                 _mm_cmpgt_epi32(_mm_xor_si128(wVals, detail::kOffset32), wPivotVecS128)))) &
-                             0xFU;
-#endif
-          if (wMask) {
+          if (const auto wMask = wScanMask(wPos, false)) {
             wPivotRight = wPos + detail::highestSetBitIndex(wMask) + 1;
             break;
           }
