@@ -875,9 +875,9 @@ Flatbush<ArrayType> FlatbushBuilder<ArrayType>::finish() {
   mPad = 0UL;
 
   if (wIndex.mIsWideIndex) {
-    wIndex.template pack<true>();
+    wIndex.template pack<WideIndexType>();
   } else {
-    wIndex.template pack<false>();
+    wIndex.template pack<NarrowIndexType>();
   }
 
   return wIndex;
@@ -1278,37 +1278,34 @@ class Flatbush {
   explicit Flatbush(std::vector<uint8_t>&& iData, size_t iOffset = 0UL, bool iIsPacked = kIsPacked);
   explicit Flatbush(span<const uint8_t> iBytes);
 
-  template <bool IsWideIndex>
+  template <typename IndexType>
   void pack();
   void init(bool iIsPacked);
-  template <bool IsWideIndex>
+  template <typename IndexType>
   void sort(detail::HilbertValues& iValues, size_t iLeft, size_t iRight, uint32_t iShift, std::vector<size_t>& ioStack);
-  template <bool IsWideIndex>
+  template <typename IndexType>
   void sort(detail::HilbertValues& iValues, size_t iLeft, size_t iRight, std::vector<size_t>& ioStack);
-  template <bool IsWideIndex>
+  template <typename IndexType>
   void swap(detail::HilbertValues& iValues, size_t iLeft, size_t iRight) noexcept;
 
-  template <bool IsWideIndex>
-  using IndexType = typename std::conditional<IsWideIndex, WideIndexType, NarrowIndexType>::type;
-
-  template <bool IsWideIndex>
-  inline const IndexType<IsWideIndex>* indexes() const noexcept {
-    return detail::bit_cast<const IndexType<IsWideIndex>*>(mIndexes);
+  template <typename IndexType>
+  inline const IndexType* indexes() const noexcept {
+    return detail::bit_cast<const IndexType*>(mIndexes);
   }
 
-  template <bool IsWideIndex>
-  inline IndexType<IsWideIndex>* indexes() noexcept {
-    return detail::bit_cast<IndexType<IsWideIndex>*>(mIndexes);
+  template <typename IndexType>
+  inline IndexType* indexes() noexcept {
+    return detail::bit_cast<IndexType*>(mIndexes);
   }
 
-  template <bool IsWideIndex>
+  template <typename IndexType>
   inline size_t getIndex(size_t iPosition) const noexcept {
-    return indexes<IsWideIndex>()[iPosition];
+    return indexes<IndexType>()[iPosition];
   }
 
-  template <bool IsWideIndex>
+  template <typename IndexType>
   inline void setIndex(size_t iPosition, size_t iValue) noexcept {
-    indexes<IsWideIndex>()[iPosition] = static_cast<IndexType<IsWideIndex>>(iValue);
+    indexes<IndexType>()[iPosition] = static_cast<IndexType>(iValue);
   }
 
   inline size_t levelOf(size_t iNodeIndex) const noexcept;
@@ -1329,13 +1326,13 @@ class Flatbush {
     constexpr bool operator()(size_t, const Box<ArrayType>&) const noexcept { return false; }
   };
 
-  template <bool IsWideIndex, typename FilterFn, typename Visitor>
+  template <typename IndexType, typename FilterFn, typename Visitor>
   bool searchImpl(const Box<ArrayType>& iBounds,
                   const FilterFn& iFilterFn,
                   size_t iMaxResults,
                   Visitor& iVisitorFn) const;
 
-  template <bool IsWideIndex, bool UseHeap, typename FilterFn, typename DistanceFn, typename Visitor>
+  template <typename IndexType, typename FilterFn, typename DistanceFn, typename Visitor>
   bool neighborsImpl(const Point<ArrayType>& iPoint,
                      size_t iMaxResults,
                      double iMaxDistance,
@@ -1415,19 +1412,19 @@ void Flatbush<ArrayType>::init(bool iIsPacked) {
 }
 
 template <typename ArrayType>
-template <bool IsWideIndex>
+template <typename IndexType>
 void Flatbush<ArrayType>::pack() {
   const auto wNumItems = numItems();
 
   for (size_t wPosition = 0UL; wPosition < wNumItems; ++wPosition) {
-    setIndex<IsWideIndex>(wPosition, wPosition);
+    setIndex<IndexType>(wPosition, wPosition);
     detail::updateBounds(mBounds, mBoxes[wPosition]);
   }
 
   const auto wNodeSize = nodeSize();
 
   if (wNumItems <= wNodeSize) {
-    setIndex<IsWideIndex>(wNumItems, 0UL);
+    setIndex<IndexType>(wNumItems, 0UL);
     mBoxes[wNumItems] = mBounds;
     return;
   }
@@ -1439,11 +1436,11 @@ void Flatbush<ArrayType>::pack() {
   if (!std::is_sorted(wHilbertValues.begin(), wHilbertValues.end())) {
     // one buffer serves every range the radix hands down to the comparison sort
     std::vector<size_t> wSortStack;
-    sort<IsWideIndex>(wHilbertValues,
-                      0U,
-                      wNumItems - 1U,
-                      std::numeric_limits<detail::HilbertValueType>::digits,
-                      wSortStack);
+    sort<IndexType>(wHilbertValues,
+                    0U,
+                    wNumItems - 1U,
+                    std::numeric_limits<detail::HilbertValueType>::digits,
+                    wSortStack);
   }
 
   for (size_t wIdx = 0UL, wPosition = 0UL, wParentPosition = wNumItems; wIdx < mLevelBounds.size() - 1UL; ++wIdx) {
@@ -1460,7 +1457,7 @@ void Flatbush<ArrayType>::pack() {
       }
 
       // add the new node to the tree data
-      setIndex<IsWideIndex>(wParentPosition, wNodeIndex);
+      setIndex<IndexType>(wParentPosition, wNodeIndex);
       mBoxes[wParentPosition++] = wNodeBox;
     }
   }
@@ -1470,7 +1467,7 @@ void Flatbush<ArrayType>::pack() {
 // but no scratch copy. The node granularity cutoff usually stops it after two passes: one
 // byte splits a million items 256 ways, and a second lands every bucket inside a node.
 template <typename ArrayType>
-template <bool IsWideIndex>
+template <typename IndexType>
 void Flatbush<ArrayType>::sort(
     detail::HilbertValues& iValues, size_t iLeft, size_t iRight, uint32_t iShift, std::vector<size_t>& ioStack) {
   // Below this a histogram costs more than the comparison sort it would replace
@@ -1488,7 +1485,7 @@ void Flatbush<ArrayType>::sort(
 
   // A short range cannot repay a whole histogram, so hand it to the comparison sort
   if (iRight - iLeft < kRadixCutoff) {
-    sort<IsWideIndex>(iValues, iLeft, iRight, ioStack);
+    sort<IndexType>(iValues, iLeft, iRight, ioStack);
     return;
   }
 
@@ -1515,7 +1512,7 @@ void Flatbush<ArrayType>::sort(
       const auto wTarget = (iValues[wCursor[wDigit]] >> wShift) & kDigitMask;
 
       if (wTarget != wDigit) {
-        swap<IsWideIndex>(iValues, wCursor[wDigit], wCursor[wTarget]);
+        swap<IndexType>(iValues, wCursor[wDigit], wCursor[wTarget]);
       }
 
       ++wCursor[wTarget];
@@ -1530,7 +1527,7 @@ void Flatbush<ArrayType>::sort(
 
   for (size_t wDigit = 0UL; wDigit < kDigits; ++wDigit) {
     if (wBucketEnd[wDigit] > wStart + 1U) {
-      sort<IsWideIndex>(iValues, wStart, wBucketEnd[wDigit] - 1U, wShift, ioStack);
+      sort<IndexType>(iValues, wStart, wBucketEnd[wDigit] - 1U, wShift, ioStack);
     }
 
     wStart = wBucketEnd[wDigit];
@@ -1539,7 +1536,7 @@ void Flatbush<ArrayType>::sort(
 
 // custom quicksort that partially sorts bbox data alongside the hilbert values
 template <typename ArrayType>
-template <bool IsWideIndex>
+template <typename IndexType>
 void Flatbush<ArrayType>::sort(detail::HilbertValues& iValues,
                                size_t iLeft,
                                size_t iRight,
@@ -1629,7 +1626,7 @@ void Flatbush<ArrayType>::sort(detail::HilbertValues& iValues,
           break;
         }
 
-        swap<IsWideIndex>(iValues, wPivotLeft, wPivotRight);
+        swap<IndexType>(iValues, wPivotLeft, wPivotRight);
       }
 
       wStack.push_back(wLeft);
@@ -1642,12 +1639,12 @@ void Flatbush<ArrayType>::sort(detail::HilbertValues& iValues,
 
 // swap two values and two corresponding boxes
 template <typename ArrayType>
-template <bool IsWideIndex>
+template <typename IndexType>
 void Flatbush<ArrayType>::swap(detail::HilbertValues& iValues, size_t iLeft, size_t iRight) noexcept {
   std::swap(iValues[iLeft], iValues[iRight]);
   std::swap(mBoxes[iLeft], mBoxes[iRight]);
 
-  auto wIndexes = indexes<IsWideIndex>();
+  auto wIndexes = indexes<IndexType>();
   std::swap(wIndexes[iLeft], wIndexes[iRight]);
 }
 
@@ -1663,7 +1660,7 @@ size_t Flatbush<ArrayType>::levelOf(size_t iNodeIndex) const noexcept {
 }
 
 template <typename ArrayType>
-template <bool IsWideIndex, typename FilterFn, typename Visitor>
+template <typename IndexType, typename FilterFn, typename Visitor>
 bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
                                      const FilterFn& iFilterFn,
                                      size_t iMaxResults,
@@ -1674,6 +1671,11 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
   // Every node holds at least one item, so without a filter a contained one already proves a match
   static constexpr auto kStopAtContained = kDefaultFilterFn && kAnyMatchVisitorFn;
   static constexpr size_t kIntersectMaskSize = std::numeric_limits<uint64_t>::digits;
+
+  if (iMaxResults == 0UL || !canDoSearch(iBounds)) {
+    return true;
+  }
+
   const auto wNumItems = numItems();
   size_t wNumResults = 0UL;
 
@@ -1686,13 +1688,13 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
   const auto wVisitContained = [&](size_t iStart, size_t iEnd) -> bool {
     if (kDefaultFilterFn && kDefaultVisitorFn) {
       auto& wResults = detail::bit_cast<const DefaultVisitor*>(&iVisitorFn)->mResults;
-      const auto wBegin = indexes<IsWideIndex>() + iStart;
+      const auto wBegin = indexes<IndexType>() + iStart;
       const auto wCopyCount = std::min(iEnd - iStart, iMaxResults - wNumResults);
       wResults.insert(wResults.end(), wBegin, wBegin + wCopyCount);
       wNumResults += wCopyCount;
     } else {
       for (size_t wPosition = iStart; wPosition < iEnd && wNumResults < iMaxResults; ++wPosition) {
-        const auto wIndex = getIndex<IsWideIndex>(wPosition);
+        const auto wIndex = getIndex<IndexType>(wPosition);
 
         if (iFilterFn(wIndex, mBoxes[wPosition])) {
           ++wNumResults;
@@ -1744,7 +1746,7 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
       auto wCount = wEnd - wNodeIndex;
 
       for (auto wDepth = wLevel; wDepth > 0UL; --wDepth) {
-        wNodeIndex = getIndex<IsWideIndex>(wNodeIndex) >> 2U;
+        wNodeIndex = getIndex<IndexType>(wNodeIndex) >> 2U;
         wCount = std::min(wCount * wNodeSize, wNumItems);
       }
 
@@ -1766,7 +1768,7 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
             return false;
           }
 
-          wQueue.push_back(getIndex<IsWideIndex>(wPosition) | /* low bit carries contained flag */
+          wQueue.push_back(getIndex<IndexType>(wPosition) | /* low bit carries contained flag */
                            static_cast<size_t>(wChildContained));
         }
       }
@@ -1786,7 +1788,7 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
           const auto wLane = detail::lowestSetBitIndex(wMask);
           wMask &= wMask - 1U;
           const auto wPosition = wStart + wLane;
-          const auto wIndex = getIndex<IsWideIndex>(wPosition);
+          const auto wIndex = getIndex<IndexType>(wPosition);
 
           if (iFilterFn(wIndex, mBoxes[wPosition])) {
             ++wNumResults;
@@ -1810,15 +1812,11 @@ auto Flatbush<ArrayType>::search(Visitor&& iVisitorFn,
                                  const Box<ArrayType>& iBounds,
                                  const FilterFn& iFilterFn,
                                  size_t iMaxResults) const -> SearchVisitedResultFrom<Visitor> {
-  if (iMaxResults == 0UL || !canDoSearch(iBounds)) {
-    return true;
-  }
-
   if (mIsWideIndex) {
-    return searchImpl<true>(iBounds, iFilterFn, iMaxResults, iVisitorFn);
+    return searchImpl<WideIndexType>(iBounds, iFilterFn, iMaxResults, iVisitorFn);
   }
 
-  return searchImpl<false>(iBounds, iFilterFn, iMaxResults, iVisitorFn);
+  return searchImpl<NarrowIndexType>(iBounds, iFilterFn, iMaxResults, iVisitorFn);
 }
 
 template <typename ArrayType>
@@ -1838,13 +1836,16 @@ bool Flatbush<ArrayType>::collides(const Box<ArrayType>& iBounds, const FilterFn
 }
 
 template <typename ArrayType>
-template <bool IsWideIndex, bool UseHeap, typename FilterFn, typename DistanceFn, typename Visitor>
+template <typename IndexType, typename FilterFn, typename DistanceFn, typename Visitor>
 bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
                                         size_t iMaxResults,
                                         double iMaxDistance,
                                         const FilterFn& iFilterFn,
                                         const DistanceFn& iDistanceFn,
                                         Visitor& iVisitorFn) const {
+  static constexpr auto kMergeThreshold = 128UL * 1024UL;
+  static constexpr auto kIsWideIndex = std::is_same<IndexType, WideIndexType>::value;
+  static_assert(gMaxNumNodes <= kMergeThreshold, "Narrow index cannot exceed merge threshold");
   static constexpr auto kDefaultDistFn = std::is_same<typename std::decay<DistanceFn>::type, DefaultDistanceFn>::value;
   static constexpr auto kDefaultFilterFn = std::is_same<typename std::decay<FilterFn>::type, DefaultFilterFn>::value;
   static constexpr auto kDefaultVisitorFn = std::is_same<typename std::decay<Visitor>::type, DefaultVisitor>::value;
@@ -1877,8 +1878,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
   // Fast path: every item qualifies, so score and sort all leaves directly without tree traversal
   if (wReturnAll) {
     for (size_t wPosition = 0UL; wPosition < wNumItems; ++wPosition) {
-      wQueue.emplace_back(getIndex<IsWideIndex>(wPosition),
-                          static_cast<double>(iDistanceFn(iPoint, mBoxes[wPosition])));
+      wQueue.emplace_back(getIndex<IndexType>(wPosition), static_cast<double>(iDistanceFn(iPoint, mBoxes[wPosition])));
     }
 
     std::sort(wQueue.begin(), wQueue.end());
@@ -1895,6 +1895,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
   // Wanting a single result makes the closest leaf accepted so far a valid bound: nothing
   // farther away can displace it, so anything beyond it need not be queued at all
   const auto wTrackNearest = iMaxResults == 1UL;
+  const auto wUseHeap = kIsWideIndex && std::min(iMaxResults, wNumItems) > kMergeThreshold;
   // Every item under a node sits inside that node's box, so once a subtree is known to hold at
   // least iMaxResults of them its farthest corner is an upper bound on the k-th distance
   auto wBound = wThreshold;
@@ -1905,8 +1906,8 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
   }
 
   // A greedy first descent finds a real leaf to bound by, queueing every sibling it scores on the way
-  if (kCanBound && !UseHeap && wTrackNearest && mLevelBounds.size() > 2UL) {
-    auto wNodeIndex = getIndex<IsWideIndex>(mBoxes.size() - 1UL) >> 2U;
+  if (kCanBound && wTrackNearest && mLevelBounds.size() > 2UL) {
+    auto wNodeIndex = getIndex<IndexType>(mBoxes.size() - 1UL) >> 2U;
 
     for (auto wLevel = mLevelBounds.size() - 2UL;; --wLevel) {
       const auto wEnd = std::min(wNodeIndex + wNodeSize, mLevelBounds[wLevel]);
@@ -1929,7 +1930,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
         break;
       }
 
-      wNodeIndex = getIndex<IsWideIndex>(wQueue[wBestSlot].mId >> 1U) >> 2U;
+      wNodeIndex = getIndex<IndexType>(wQueue[wBestSlot].mId >> 1U) >> 2U;
       wQueue.erase(wQueue.begin() + static_cast<ptrdiff_t>(wBestSlot));
     }
 
@@ -1958,19 +1959,19 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
     if (wEntry.mId & 1U) {
       // Leaf item: emit directly to the visitor
       const auto wPosition = wEntry.mId >> 1U;  // 1 undo indexing
-      if (!iVisitorFn(getIndex<IsWideIndex>(wPosition), mBoxes[wPosition], wEntry.mDistance)) {
+      if (!iVisitorFn(getIndex<IndexType>(wPosition), mBoxes[wPosition], wEntry.mDistance)) {
         return false;
       }
       ++wNumResults;
     } else {
       // Node entry: prefetch and enqueue children within the current distance bound
-      const auto wNodeIndex = getIndex<IsWideIndex>(wEntry.mId >> 1U) >> 2U;
+      const auto wNodeIndex = getIndex<IndexType>(wEntry.mId >> 1U) >> 2U;
       detail::prefetchNode(&mBoxes[wNodeIndex], std::min(wNodeSize, mBoxes.size() - wNodeIndex));
       // If the next queued entry is a subtree, overlap its fetch with this node scan
       if (!wTrackNearest && !wQueue.empty()) {
-        const auto wNextId = UseHeap ? wQueue.front().mId : wQueue.back().mId;
+        const auto wNextId = wUseHeap ? wQueue.front().mId : wQueue.back().mId;
         if ((wNextId & 1U) == 0U) {
-          const auto wNextIndex = getIndex<IsWideIndex>(wNextId >> 1U) >> 2U;
+          const auto wNextIndex = getIndex<IndexType>(wNextId >> 1U) >> 2U;
           detail::prefetchNode(&mBoxes[wNextIndex], std::min(wNodeSize, mBoxes.size() - wNextIndex));
         }
       }
@@ -1988,7 +1989,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
         const auto wDistance = static_cast<double>(iDistanceFn(iPoint, mBoxes[wPosition]));
 
         if (wDistance <= wBound) {
-          const auto wIndex = getIndex<IsWideIndex>(wPosition);
+          const auto wIndex = getIndex<IndexType>(wPosition);
 
           if (!wIsInternalNode && !iFilterFn(wIndex, mBoxes[wPosition])) {
             continue;
@@ -2008,7 +2009,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
     }
 
     // Restore queue ordering (heap for large k, sorted merge for small k) and advance to the next entry
-    if (UseHeap) {
+    if (wUseHeap) {
       for (auto wSize = wQueueSize + 1UL; wSize <= wQueue.size(); ++wSize) {
         std::push_heap(wQueue.begin(), wQueue.begin() + static_cast<ptrdiff_t>(wSize));
       }
@@ -2034,24 +2035,11 @@ auto Flatbush<ArrayType>::neighbors(Visitor&& iVisitorFn,
                                     double iMaxDistance,
                                     const FilterFn& iFilterFn,
                                     const DistanceFn& iDistanceFn) const -> NeighborsVisitedResultFrom<Visitor> {
-  static constexpr auto kWideIndex = true;
-  static constexpr auto kUseHeap = true;
-  static constexpr auto kMergeThreshold = 128UL * 1024UL;
-  const auto wNeedHeap = std::min(iMaxResults, numItems()) > kMergeThreshold;
-
   if (mIsWideIndex) {
-    if (wNeedHeap) {
-      return neighborsImpl<kWideIndex, kUseHeap>(iPoint, iMaxResults, iMaxDistance, iFilterFn, iDistanceFn, iVisitorFn);
-    }
-
-    return neighborsImpl<kWideIndex, !kUseHeap>(iPoint, iMaxResults, iMaxDistance, iFilterFn, iDistanceFn, iVisitorFn);
+    return neighborsImpl<WideIndexType>(iPoint, iMaxResults, iMaxDistance, iFilterFn, iDistanceFn, iVisitorFn);
   }
 
-  if (wNeedHeap) {
-    return neighborsImpl<!kWideIndex, kUseHeap>(iPoint, iMaxResults, iMaxDistance, iFilterFn, iDistanceFn, iVisitorFn);
-  }
-
-  return neighborsImpl<!kWideIndex, !kUseHeap>(iPoint, iMaxResults, iMaxDistance, iFilterFn, iDistanceFn, iVisitorFn);
+  return neighborsImpl<NarrowIndexType>(iPoint, iMaxResults, iMaxDistance, iFilterFn, iDistanceFn, iVisitorFn);
 }
 
 template <typename ArrayType>
