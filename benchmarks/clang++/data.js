@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796950459622,
+  "lastUpdate": 1796955146770,
   "repoUrl": "https://github.com/chusitoo/flatbush",
   "entries": {
     "Benchmark": [
@@ -19696,6 +19696,72 @@ window.BENCHMARK_DATA = {
             "value": 143905804.00000063,
             "unit": "ns/iter",
             "extra": "iterations: 5\ncpu: 143897215.2 ns\nthreads: 1"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "chusitoo@gmail.com",
+            "name": "Alex Emirov",
+            "username": "chusitoo"
+          },
+          "committer": {
+            "email": "chusitoo@gmail.com",
+            "name": "Alex Emirov",
+            "username": "chusitoo"
+          },
+          "distinct": true,
+          "id": "41f70fbeb93062ad8acf1db2fee91e5e9e6ab15b",
+          "message": "Add builder trim support",
+          "timestamp": "2026-12-11T02:05:55Z",
+          "tree_id": "1c658c6bdba2c3115e5711aa7eb0b7031222142a",
+          "url": "https://github.com/chusitoo/flatbush/commit/41f70fbeb93062ad8acf1db2fee91e5e9e6ab15b"
+        },
+        "date": 1796955145724,
+        "tool": "googlecpp",
+        "benches": [
+          {
+            "name": "BM_Index1M",
+            "value": 73687742.99999991,
+            "unit": "ns/iter",
+            "extra": "iterations: 9\ncpu: 73680770.1111111 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Search10Percent",
+            "value": 38609332.00000005,
+            "unit": "ns/iter",
+            "extra": "iterations: 18\ncpu: 38602460.499999985 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Search1Percent",
+            "value": 11094222.645161314,
+            "unit": "ns/iter",
+            "extra": "iterations: 62\ncpu: 11093209.532258067 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Search001Percent",
+            "value": 1560375.8683035667,
+            "unit": "ns/iter",
+            "extra": "iterations: 448\ncpu: 1560236.1941964284 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Neighbors100",
+            "value": 15864211.772727413,
+            "unit": "ns/iter",
+            "extra": "iterations: 44\ncpu: 15862944.000000011 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_NeighborsAll",
+            "value": 78942636.74999991,
+            "unit": "ns/iter",
+            "extra": "iterations: 8\ncpu: 78936027.74999997 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Neighbors1",
+            "value": 138425698.39999896,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 138396937.2000001 ns\nthreads: 1"
           }
         ]
       }
