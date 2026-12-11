@@ -234,12 +234,15 @@ constexpr auto kCacheLineSize = static_cast<size_t>(FLATBUSH_CACHE_LINE_SIZE);
 static_assert(kCacheLineSize >= 8U && (kCacheLineSize & (kCacheLineSize - 1U)) == 0U,
               "FLATBUSH_CACHE_LINE_SIZE must be a power of two, and at least 8 to keep boxes aligned");
 
+constexpr size_t alignedCapacity(size_t iDataSize) noexcept {
+  return iDataSize > std::numeric_limits<size_t>::max() - (kCacheLineSize - 1UL) ? iDataSize
+                                                                                 : iDataSize + (kCacheLineSize - 1UL);
+}
+
 // Reserves room for serialized bytes plus any leading pad needed so the boxes, which follow the
 // header, start on a cache line, and returns that pad. Allocators never align the +8 byte offset.
 inline size_t reserveAligned(std::vector<uint8_t>& ioData, size_t iDataSize) {
-  static constexpr auto kMaxPad = kCacheLineSize - 1UL;
-  const auto wCapacity = iDataSize > std::numeric_limits<size_t>::max() - kMaxPad ? iDataSize : iDataSize + kMaxPad;
-  ioData.reserve(wCapacity);
+  ioData.reserve(alignedCapacity(iDataSize));
   return (kCacheLineSize - (bit_cast<uintptr_t>(ioData.data()) + gHeaderByteSize) % kCacheLineSize) % kCacheLineSize;
 }
 
@@ -813,10 +816,11 @@ class FlatbushBuilder {
 
   inline size_t add(const Point<ArrayType>& iPoint) { return add({ iPoint.mX, iPoint.mY, iPoint.mX, iPoint.mY }); }
 
+  void trim();
+
   FLATBUSH_NODISCARD Flatbush<ArrayType> finish();
   FLATBUSH_NODISCARD static Flatbush<ArrayType> from(const uint8_t* iData, size_t iSize);
   FLATBUSH_NODISCARD static Flatbush<ArrayType> from(std::vector<uint8_t>&& iData);
-
   // Zero-copy: caller-owned bytes must outlive the index and remain unchanged
   FLATBUSH_NODISCARD static Flatbush<ArrayType> fromView(span<const uint8_t> iBytes);
 
@@ -839,6 +843,33 @@ class FlatbushBuilder {
   std::vector<uint8_t> mData;
   size_t mPad = 0UL;  // bytes ahead of the header, which keep the boxes on a cache line
 };
+
+template <typename ArrayType>
+void FlatbushBuilder<ArrayType>::trim() {
+  const auto wPrefixSize = mPad + gHeaderByteSize;
+  if (mData.size() <= wPrefixSize) {
+    mData = std::vector<uint8_t> {};
+    mPad = 0UL;
+    return;
+  }
+
+  const auto wNumItems = (mData.size() - wPrefixSize) / kBoxByteSize;
+  size_t wDataSize;
+  if (!detail::tryCalculateDataSize<ArrayType>(wNumItems, mNodeSize, wDataSize)) {
+    throw std::length_error("Built index exceeds the serialized format or platform limits.");
+  }
+
+  if (mData.capacity() <= detail::alignedCapacity(wDataSize)) {
+    return;
+  }
+
+  std::vector<uint8_t> wData;
+  const auto wPad = detail::reserveAligned(wData, wDataSize);
+  wData.resize(wPad + gHeaderByteSize, 0U);
+  wData.insert(wData.end(), mData.begin() + static_cast<ptrdiff_t>(wPrefixSize), mData.end());
+  mData.swap(wData);
+  mPad = wPad;
+}
 
 template <typename ArrayType>
 Flatbush<ArrayType> FlatbushBuilder<ArrayType>::finish() {

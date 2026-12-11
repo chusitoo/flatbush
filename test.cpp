@@ -402,6 +402,21 @@ TEST(FlatbushBaselineTest, FinishRejectsEmptyIndex) {
       std::invalid_argument);
 }
 
+TEST(FlatbushBaselineTest, TrimOverallocatedIndex) {
+  constexpr uint32_t wNumAdded = 50U;
+  flatbush::FlatbushBuilder<double> wBuilder(gData.size() / 4);
+  for (size_t wIdx = 0; wIdx < static_cast<size_t>(wNumAdded) * 4; wIdx += 4) {
+    wBuilder.add({ gData[wIdx], gData[wIdx + 1], gData[wIdx + 2], gData[wIdx + 3] });
+  }
+  wBuilder.trim();
+  const auto wIndex = wBuilder.finish();
+  const auto wExpected = createSmallIndex(wNumAdded, flatbush::gDefaultNodeSize);
+
+  EXPECT_EQ(wIndex.numItems(), wNumAdded);
+  ASSERT_EQ(wIndex.data().size(), wExpected.data().size());
+  EXPECT_TRUE(std::equal(wIndex.data().begin(), wIndex.data().end(), wExpected.data().begin()));
+}
+
 TEST(FlatbushBaselineTest, DoesNotFreezeOnZeroNumItems) {
   EXPECT_THROW(
       {
