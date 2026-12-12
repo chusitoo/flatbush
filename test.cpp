@@ -417,6 +417,25 @@ TEST(FlatbushBaselineTest, TrimOverallocatedIndex) {
   EXPECT_TRUE(std::equal(wIndex.data().begin(), wIndex.data().end(), wExpected.data().begin()));
 }
 
+TEST(FlatbushBaselineTest, NeighborsQuerySameIndexInsideFilter) {
+  flatbush::FlatbushBuilder<double> wBuilder(3);
+  wBuilder.add(flatbush::Point<double> { 0, 0 });
+  wBuilder.add(flatbush::Point<double> { 1, 0 });
+  wBuilder.add(flatbush::Point<double> { 2, 0 });
+
+  const auto wIndex = wBuilder.finish();
+  EXPECT_EQ(wIndex.numItems(), 3UL);
+
+  const auto wIds = wIndex.neighbors({ 2, 0 },
+                                     3,
+                                     flatbush::gMaxDistance,
+                                     [&wIndex](size_t iIdx, const flatbush::Box<double>&) {
+                                       return wIndex.neighbors({ static_cast<double>(iIdx), 0 }, 1) ==
+                                              std::vector<size_t> { iIdx };
+                                     });
+  EXPECT_EQ(wIds, (std::vector<size_t> { 2UL, 1UL, 0UL }));
+}
+
 TEST(FlatbushBaselineTest, DoesNotFreezeOnZeroNumItems) {
   EXPECT_THROW(
       {
