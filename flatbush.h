@@ -1330,16 +1330,24 @@ class Flatbush {
   }
 
   template <typename IndexType>
-  inline size_t getIndex(size_t iPosition) const noexcept {
+  inline IndexType getIndex(size_t iPosition) const noexcept {
     return indexes<IndexType>()[iPosition];
   }
 
   template <typename IndexType>
-  inline void setIndex(size_t iPosition, size_t iValue) noexcept {
-    indexes<IndexType>()[iPosition] = static_cast<IndexType>(iValue);
+  inline void setIndex(size_t iPosition, IndexType iValue) noexcept {
+    indexes<IndexType>()[iPosition] = iValue;
   }
 
-  inline size_t levelOf(size_t iNodeIndex) const noexcept;
+  template <typename IndexType>
+  static constexpr IndexType encodeNodeIndex(size_t iPosition) noexcept {
+    return static_cast<IndexType>(iPosition << 2U);  // for binary compatibility with JS
+  }
+
+  template <typename IndexType>
+  static constexpr size_t decodeNodeIndex(IndexType iIndex) noexcept {
+    return static_cast<size_t>(iIndex) >> 2U;  // for binary compatibility with JS
+  }
 
   struct DefaultVisitor {
     std::vector<size_t>& mResults;
@@ -1371,20 +1379,33 @@ class Flatbush {
                      const DistanceFn& iDistanceFn,
                      Visitor& iVisitorFn) const;
 
-  struct IndexDistance {
+  template <typename IndexType>
+  struct SearchNode {
+    constexpr SearchNode(size_t iIndex, size_t iLevel) noexcept
+        : mIndex(static_cast<IndexType>(iIndex)), mLevel(static_cast<IndexType>(iLevel)) {}
+
+    IndexType mIndex;  // stored child offset (<< 2), low bit flags full containment
+    IndexType mLevel;
+  };
+
+  template <typename IndexType>
+  struct NeighborNode {
     // Left uninitialized on purpose: a default member initializer would make the default
     // constructor non trivial, and inplace_merge then move constructs its whole temporary
     // buffer on every call. Nothing reads a slot before the merge writes it.
     // cppcheck-suppress uninitMemberVar
-    IndexDistance() noexcept = default;
-    constexpr IndexDistance(size_t iId, double iDistance) noexcept : mId(iId), mDistance(iDistance) {}
-    constexpr bool operator<(const IndexDistance& iOther) const noexcept { return iOther.mDistance < mDistance; }
+    NeighborNode() noexcept = default;
+    constexpr NeighborNode(size_t iId, size_t iLevel, double iDistance) noexcept
+        : mId(static_cast<IndexType>(iId)), mLevel(static_cast<IndexType>(iLevel)), mDistance(iDistance) {}
+    constexpr bool operator<(const NeighborNode& iOther) const noexcept { return iOther.mDistance < mDistance; }
 
-    size_t mId;
+    IndexType mId;     // leaf item/position when mLevel == 0, parent node position when mLevel > 0
+    IndexType mLevel;  // 0 for a leaf item, tree level + 1 for a node
     double mDistance;
   };
 
-  static_assert(std::is_trivially_default_constructible<IndexDistance>::value,
+  static_assert(std::is_trivially_default_constructible<NeighborNode<NarrowIndexType>>::value &&
+                    std::is_trivially_default_constructible<NeighborNode<WideIndexType>>::value,
                 "A non trivial default constructor makes inplace_merge build its whole buffer");
 
   std::vector<uint8_t> mData;  // backing store, empty when the packed bytes are managed externally
@@ -1445,9 +1466,9 @@ void Flatbush<ArrayType>::init(bool iIsPacked) {
 template <typename ArrayType>
 template <typename IndexType>
 void Flatbush<ArrayType>::pack() {
-  const auto wNumItems = numItems();
+  const auto wNumItems = static_cast<IndexType>(numItems());
 
-  for (size_t wPosition = 0UL; wPosition < wNumItems; ++wPosition) {
+  for (IndexType wPosition = 0U; wPosition < wNumItems; ++wPosition) {
     setIndex<IndexType>(wPosition, wPosition);
     detail::updateBounds(mBounds, mBoxes[wPosition]);
   }
@@ -1455,7 +1476,7 @@ void Flatbush<ArrayType>::pack() {
   const auto wNodeSize = nodeSize();
 
   if (wNumItems <= wNodeSize) {
-    setIndex<IndexType>(wNumItems, 0UL);
+    setIndex<IndexType>(wNumItems, 0U);
     mBoxes[wNumItems] = mBounds;
     return;
   }
@@ -1479,7 +1500,7 @@ void Flatbush<ArrayType>::pack() {
 
     // generate a parent node for each block of consecutive <nodeSize> nodes
     while (wPosition < wEnd) {
-      const auto wNodeIndex = wPosition << 2U;  // for binary compatibility with JS
+      const auto wNodeIndex = encodeNodeIndex<IndexType>(wPosition);
       auto wNodeBox = mBoxes[wPosition];
 
       // calculate bbox for the new node
@@ -1680,17 +1701,6 @@ void Flatbush<ArrayType>::swap(detail::HilbertValues& iValues, size_t iLeft, siz
 }
 
 template <typename ArrayType>
-size_t Flatbush<ArrayType>::levelOf(size_t iNodeIndex) const noexcept {
-  size_t wLevel = 0UL;
-
-  while (wLevel + 1UL < mLevelBounds.size() && mLevelBounds[wLevel] <= iNodeIndex) {
-    ++wLevel;
-  }
-
-  return wLevel;
-}
-
-template <typename ArrayType>
 template <typename IndexType, typename FilterFn, typename Visitor>
 bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
                                      const FilterFn& iFilterFn,
@@ -1744,54 +1754,51 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
     return wVisitContained(0UL, wNumItems);
   }
 
-  // Depth-first traversal from the root
+  // Depth-first traversal starting below the root, whose bounds are already checked above
   const auto wNodeSize = nodeSize();
-  std::vector<size_t> wQueue;
+  std::vector<SearchNode<IndexType>> wQueue;
   wQueue.reserve(wNodeSize << 2U);
-  // Node offsets are stored pre-multiplied by four, so the low bit is free to carry the flag
-  wQueue.push_back((mBoxes.size() - 1UL) << 2U);
+  wQueue.emplace_back(getIndex<IndexType>(mBoxes.size() - 1UL), mLevelBounds.size() - 2UL);
 
   while (!wQueue.empty() && wNumResults < iMaxResults) {
-    const auto wEntry = wQueue.back();
+    const auto wNode = wQueue.back();
     wQueue.pop_back();
-    auto wNodeIndex = wEntry >> 2U;  // for binary compatibility with JS
-    const auto wContained = (wEntry & 1UL) != 0UL;
-    detail::prefetchNode(&mBoxes[wNodeIndex], std::min(wNodeSize, mBoxes.size() - wNodeIndex));
+    auto wNodeIndex = decodeNodeIndex(wNode.mIndex);
+    const auto wLevel = static_cast<size_t>(wNode.mLevel);
+    const auto wContained = (wNode.mIndex & 1U) != 0U;
+    const auto wInternalNode = wLevel != 0UL;
 
-    // Whenever the node just popped is a leaf it pushes no children, so the new top is the
-    // one after it; requesting it now gives the load a whole node of work to hide behind
-    if (!wQueue.empty()) {
-      const auto wNextIndex = wQueue.back() >> 2U;
-      detail::prefetchNode(&mBoxes[wNextIndex], std::min(wNodeSize, mBoxes.size() - wNextIndex));
-    }
-
-    // A leaf needs no special case: levelOf returns 0 for one and mLevelBounds[0] is the item count
-    const auto wIsInternalNode = wNodeIndex >= wNumItems;
-    const auto wLevel = wIsInternalNode ? levelOf(wNodeIndex) : 0UL;
-    const auto wLevelEnd = wIsInternalNode ? mLevelBounds[wLevel] : wNumItems;
-    auto wEnd = std::min(wNodeIndex + wNodeSize, wLevelEnd);
-
-    // Each subtree's leaves occupy a contiguous range in the packed tree. If the query fully contains
-    // the subtree, descend to its first leaf and scan that range without further intersection checks.
-    if (wContained && wIsInternalNode) {  // At leaf level, no descent is needed.
-      auto wCount = wEnd - wNodeIndex;
+    if (wContained) {
+      // Contained subtree: descend to its first leaf and emit the contiguous range without box checks
+      auto wCount = wNodeSize;
 
       for (auto wDepth = wLevel; wDepth > 0UL; --wDepth) {
-        wNodeIndex = getIndex<IndexType>(wNodeIndex) >> 2U;
+        wNodeIndex = decodeNodeIndex(getIndex<IndexType>(wNodeIndex));
         wCount = std::min(wCount * wNodeSize, wNumItems);
       }
 
-      wEnd = std::min(wNodeIndex + wCount, wNumItems);
-    }
-
-    if (wContained) {
-      // Contained range: emit all leaves without further intersection checks
+      const auto wEnd = std::min(wNodeIndex + wCount, wNumItems);
       if (!wVisitContained(wNodeIndex, wEnd)) {
         return false;
       }
-    } else if (wIsInternalNode) {
+
+      continue;
+    }
+
+    const auto wEnd = std::min(wNodeIndex + wNodeSize, mLevelBounds[wLevel]);
+    detail::prefetchNode(&mBoxes[wNodeIndex], wEnd - wNodeIndex);
+    // Whenever the node just popped is a leaf it pushes no children, so the new top is the
+    // one after it; requesting it now gives the load a whole node of work to hide behind
+    if (!wQueue.empty() && (wQueue.back().mIndex & 1U) == 0U) {
+      const auto wNextIndex = decodeNodeIndex(wQueue.back().mIndex);
+      detail::prefetchNode(&mBoxes[wNextIndex], std::min(wNodeSize, mBoxes.size() - wNextIndex));
+    }
+
+    if (wInternalNode) {
       // Internal node: enqueue intersecting children, tagging fully contained ones
-      for (size_t wPosition = wNodeIndex; wPosition < wEnd; ++wPosition) {
+      const auto wChildLevel = wLevel - 1UL;
+
+      for (auto wPosition = wNodeIndex; wPosition < wEnd; ++wPosition) {
         if (detail::boxesIntersect(iBounds, mBoxes[wPosition])) {
           const auto wChildContained = detail::boxContains(iBounds, mBoxes[wPosition]);
 
@@ -1799,8 +1806,7 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
             return false;
           }
 
-          wQueue.push_back(getIndex<IndexType>(wPosition) | /* low bit carries contained flag */
-                           static_cast<size_t>(wChildContained));
+          wQueue.emplace_back(getIndex<IndexType>(wPosition) | (wChildContained ? 1U : 0U), wChildLevel);
         }
       }
     } else {
@@ -1898,7 +1904,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
   const auto wReturnAll = kCanReturnAll && iMaxResults >= wNumItems &&
                           (iMaxDistance >= gMaxDistance ||
                            detail::computeMaxDistanceSquared(iPoint, mBounds) <= wThreshold);
-  std::vector<IndexDistance> wQueue;
+  std::vector<NeighborNode<IndexType>> wQueue;
   wQueue.reserve(wReturnAll ? wNumItems : (wNodeSize << 2U));
 
   if (kDefaultVisitorFn) {
@@ -1909,7 +1915,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
   // Fast path: every item qualifies, so score and sort all leaves directly without tree traversal
   if (wReturnAll) {
     for (size_t wPosition = 0UL; wPosition < wNumItems; ++wPosition) {
-      wQueue.emplace_back(getIndex<IndexType>(wPosition), static_cast<double>(iDistanceFn(iPoint, mBoxes[wPosition])));
+      wQueue.emplace_back(getIndex<IndexType>(wPosition), 0UL, iDistanceFn(iPoint, mBoxes[wPosition]));
     }
 
     std::sort(wQueue.begin(), wQueue.end());
@@ -1938,7 +1944,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
 
   // A greedy first descent finds a real leaf to bound by, queueing every sibling it scores on the way
   if (kCanBound && wTrackNearest && mLevelBounds.size() > 2UL) {
-    auto wNodeIndex = getIndex<IndexType>(mBoxes.size() - 1UL) >> 2U;
+    auto wNodeIndex = decodeNodeIndex(getIndex<IndexType>(mBoxes.size() - 1UL));
 
     for (auto wLevel = mLevelBounds.size() - 2UL;; --wLevel) {
       const auto wEnd = std::min(wNodeIndex + wNodeSize, mLevelBounds[wLevel]);
@@ -1949,7 +1955,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
 
       for (auto wPosition = wNodeIndex; wPosition < wEnd; ++wPosition) {
         const auto wDistance = static_cast<double>(iDistanceFn(iPoint, mBoxes[wPosition]));
-        wQueue.emplace_back((wPosition << 1U) + wIsLeaf, wDistance);
+        wQueue.emplace_back(wPosition, wLevel, wDistance);
         // ties pop newest first, so follow the last tied child just as the traversal would
         const auto wIsBetter = wDistance <= wBestDist;
         wBestDist = wIsBetter ? wDistance : wBestDist;
@@ -1961,18 +1967,18 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
         break;
       }
 
-      wNodeIndex = getIndex<IndexType>(wQueue[wBestSlot].mId >> 1U) >> 2U;
+      wNodeIndex = decodeNodeIndex(getIndex<IndexType>(wQueue[wBestSlot].mId));
       wQueue.erase(wQueue.begin() + static_cast<ptrdiff_t>(wBestSlot));
     }
 
-    const auto wOutOfBounds = [wBound](const IndexDistance& iItem) noexcept {
+    const auto wOutOfBounds = [wBound](const NeighborNode<IndexType>& iItem) noexcept {
       return iItem.mDistance > wBound;
     };
     wQueue.erase(std::remove_if(wQueue.begin(), wQueue.end(), wOutOfBounds), wQueue.end());
     std::sort(wQueue.begin(), wQueue.end());
   } else {
     // Seed traversal with the root node
-    wQueue.emplace_back((mBoxes.size() - 1UL) << 1U, 0.0);
+    wQueue.emplace_back(mBoxes.size() - 1UL, mLevelBounds.size() - 1UL, 0.0);
   }
 
   if (wQueue.empty()) {
@@ -1987,46 +1993,46 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
   while (true) {
     const auto wQueueSize = wQueue.size();
 
-    if (wEntry.mId & 1U) {
+    if (wEntry.mLevel == 0U) {
       // Leaf item: emit directly to the visitor
-      const auto wPosition = wEntry.mId >> 1U;  // 1 undo indexing
+      const auto wPosition = wEntry.mId;
       if (!iVisitorFn(getIndex<IndexType>(wPosition), mBoxes[wPosition], wEntry.mDistance)) {
         return false;
       }
       ++wNumResults;
     } else {
       // Node entry: prefetch and enqueue children within the current distance bound
-      const auto wNodeIndex = getIndex<IndexType>(wEntry.mId >> 1U) >> 2U;
-      detail::prefetchNode(&mBoxes[wNodeIndex], std::min(wNodeSize, mBoxes.size() - wNodeIndex));
+      const auto wNodeIndex = decodeNodeIndex(getIndex<IndexType>(wEntry.mId));
+      const auto wLevel = static_cast<size_t>(wEntry.mLevel - 1U);
+      const auto wLevelEnd = mLevelBounds[wLevel];
+      const auto wLastAtLevel = wLevelEnd - 1UL;
+      const auto wEnd = std::min(wNodeIndex + wNodeSize, wLevelEnd);
+      const auto wInternalNode = wLevel != 0UL;
+
+      detail::prefetchNode(&mBoxes[wNodeIndex], wEnd - wNodeIndex);
       // If the next queued entry is a subtree, overlap its fetch with this node scan
       if (!wTrackNearest && !wQueue.empty()) {
-        const auto wNextId = wUseHeap ? wQueue.front().mId : wQueue.back().mId;
-        if ((wNextId & 1U) == 0U) {
-          const auto wNextIndex = getIndex<IndexType>(wNextId >> 1U) >> 2U;
-          detail::prefetchNode(&mBoxes[wNextIndex], std::min(wNodeSize, mBoxes.size() - wNextIndex));
+        const auto& wNext = wUseHeap ? wQueue.front() : wQueue.back();
+        if (wNext.mLevel != 0U) {
+          const auto wNextIndex = decodeNodeIndex(getIndex<IndexType>(wNext.mId));
+          const auto wNextEnd = std::min(wNextIndex + wNodeSize, mLevelBounds[wNext.mLevel - 1U]);
+          detail::prefetchNode(&mBoxes[wNextIndex], wNextEnd - wNextIndex);
         }
       }
 
-      const auto wIsInternalNode = wNodeIndex >= wNumItems;
-      const auto wLevel = wIsInternalNode ? levelOf(wNodeIndex) : 0UL;
-      const auto wLevelEnd = wIsInternalNode ? mLevelBounds[wLevel] : wNumItems;
-      const auto wLastAtLevel = wLevelEnd - 1UL;
-      const auto wEnd = std::min(wNodeIndex + wNodeSize, wLevelEnd);
       // only a full node carries the count guarantee, and just the last of a level can be short
-      const auto wCanTighten = kCanBound && wIsInternalNode && wLevel >= wBoundLevel;
-      const auto wCanTightenNearest = wTrackNearest && !wIsInternalNode;
+      const auto wCanTighten = kCanBound && wInternalNode && wLevel >= wBoundLevel;
+      const auto wCanTightenNearest = wTrackNearest && !wInternalNode;
 
       for (auto wPosition = wNodeIndex; wPosition < wEnd; ++wPosition) {
         const auto wDistance = static_cast<double>(iDistanceFn(iPoint, mBoxes[wPosition]));
 
         if (wDistance <= wBound) {
-          const auto wIndex = getIndex<IndexType>(wPosition);
-
-          if (!wIsInternalNode && !iFilterFn(wIndex, mBoxes[wPosition])) {
+          if (!wInternalNode && !iFilterFn(getIndex<IndexType>(wPosition), mBoxes[wPosition])) {
             continue;
           }
 
-          wQueue.emplace_back((wPosition << 1U) + !wIsInternalNode, wDistance);
+          wQueue.emplace_back(wPosition, wLevel, wDistance);
           wBound = wCanTightenNearest ? wDistance : wBound;
           wBound = wCanTighten && wPosition != wLastAtLevel
                        ? std::min(wBound, detail::computeMaxDistanceSquared(iPoint, mBoxes[wPosition]))

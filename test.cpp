@@ -316,6 +316,36 @@ TEST(FlatbushBaselineTest, PerformBoxSearch) {
   EXPECT_EQ(wResults, wExpected);
 }
 
+TEST(FlatbushBaselineTest, CollectsContainedTreeWithPartialLastNode) {
+  flatbush::FlatbushBuilder<double> wBuilder(65, 4);
+  for (int wIdx = 0; wIdx < 65; ++wIdx) {
+    wBuilder.add(flatbush::Point<double> { static_cast<double>(wIdx), static_cast<double>(wIdx) });
+  }
+  const auto wIndex = wBuilder.finish();
+
+  const flatbush::Box<double> wQuery { 0.0, 0.0, 64.0, 64.0 };
+  auto wIds = wIndex.search(wQuery);
+  const auto wFiltered = wIndex.search(wQuery, [](size_t iId, const flatbush::Box<double>& iBox) {
+    const auto wCoord = static_cast<double>(iId);
+    EXPECT_EQ(iBox.mMinX, wCoord);
+    EXPECT_EQ(iBox.mMinY, wCoord);
+    EXPECT_EQ(iBox.mMaxX, wCoord);
+    EXPECT_EQ(iBox.mMaxY, wCoord);
+    return iId % 2 == 0;
+  });
+
+  std::vector<size_t> wExpectedFiltered;
+  for (const auto wId : wIds) {
+    if (wId % 2 == 0) wExpectedFiltered.push_back(wId);
+  }
+  EXPECT_EQ(wFiltered, wExpectedFiltered);
+
+  std::vector<size_t> wExpected(65UL);
+  std::iota(wExpected.begin(), wExpected.end(), 0UL);
+  std::sort(wIds.begin(), wIds.end());
+  EXPECT_EQ(wIds, wExpected);
+}
+
 TEST(FlatbushBaselineTest, CollidesWithEarlyExit) {
   const auto wFilter = [](size_t iId, const flatbush::Box<double>&) {
     return iId % 3 == 0;
