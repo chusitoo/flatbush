@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797137227667,
+  "lastUpdate": 1797173854788,
   "repoUrl": "https://github.com/chusitoo/flatbush",
   "entries": {
     "Benchmark": [
@@ -21464,6 +21464,72 @@ window.BENCHMARK_DATA = {
             "value": 96745089.57144618,
             "unit": "ns/iter",
             "extra": "iterations: 7\ncpu: 96742902.71428569 ns\nthreads: 1"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "chusitoo@gmail.com",
+            "name": "Alex Emirov",
+            "username": "chusitoo"
+          },
+          "committer": {
+            "email": "chusitoo@gmail.com",
+            "name": "Alex Emirov",
+            "username": "chusitoo"
+          },
+          "distinct": true,
+          "id": "86d7e76f1f43b0e87e75b7934f72dedaf86bbec9",
+          "message": "Construct SIMD constants locally instead of as globals",
+          "timestamp": "2026-12-13T14:56:14Z",
+          "tree_id": "10a4bc315e8bab1c7e154f69b08663754942c1dd",
+          "url": "https://github.com/chusitoo/flatbush/commit/86d7e76f1f43b0e87e75b7934f72dedaf86bbec9"
+        },
+        "date": 1797173853670,
+        "tool": "googlecpp",
+        "benches": [
+          {
+            "name": "BM_Index1M",
+            "value": 55515475.66666671,
+            "unit": "ns/iter",
+            "extra": "iterations: 12\ncpu: 55509784.583333336 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Search10Percent",
+            "value": 36608046.68421155,
+            "unit": "ns/iter",
+            "extra": "iterations: 19\ncpu: 36608049.78947369 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Search1Percent",
+            "value": 9632362.746478926,
+            "unit": "ns/iter",
+            "extra": "iterations: 71\ncpu: 9631624.267605633 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Search001Percent",
+            "value": 1578466.6174496887,
+            "unit": "ns/iter",
+            "extra": "iterations: 447\ncpu: 1578391.5145413869 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Neighbors100",
+            "value": 11708708.180328049,
+            "unit": "ns/iter",
+            "extra": "iterations: 61\ncpu: 11707976.983606562 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_NeighborsAll",
+            "value": 63694717.00000133,
+            "unit": "ns/iter",
+            "extra": "iterations: 10\ncpu: 63695518.9 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Neighbors1",
+            "value": 117413145.99999934,
+            "unit": "ns/iter",
+            "extra": "iterations: 6\ncpu: 117414885.3333333 ns\nthreads: 1"
           }
         ]
       }
