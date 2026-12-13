@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797120672239,
+  "lastUpdate": 1797122093248,
   "repoUrl": "https://github.com/chusitoo/flatbush",
   "entries": {
     "Benchmark": [
@@ -21266,6 +21266,72 @@ window.BENCHMARK_DATA = {
             "value": 132679966.99999003,
             "unit": "ns/iter",
             "extra": "iterations: 5\ncpu: 132672937.99999997 ns\nthreads: 1"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "chusitoo@gmail.com",
+            "name": "Alex Emirov",
+            "username": "chusitoo"
+          },
+          "committer": {
+            "email": "chusitoo@gmail.com",
+            "name": "Alex Emirov",
+            "username": "chusitoo"
+          },
+          "distinct": true,
+          "id": "2afd38de62d09fe10f43d0251f1e8740fd46e719",
+          "message": "Use template parameters for index types and simplify search",
+          "timestamp": "2026-12-13T00:30:31Z",
+          "tree_id": "f0966c5708cee98ce28bfc154d880349d3714295",
+          "url": "https://github.com/chusitoo/flatbush/commit/2afd38de62d09fe10f43d0251f1e8740fd46e719"
+        },
+        "date": 1797122091587,
+        "tool": "googlecpp",
+        "benches": [
+          {
+            "name": "BM_Index1M",
+            "value": 63878401.49999988,
+            "unit": "ns/iter",
+            "extra": "iterations: 10\ncpu: 63878143.7 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Search10Percent",
+            "value": 49559010.21428539,
+            "unit": "ns/iter",
+            "extra": "iterations: 14\ncpu: 49554010.42857142 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Search1Percent",
+            "value": 14647471.499999871,
+            "unit": "ns/iter",
+            "extra": "iterations: 52\ncpu: 14645574.250000002 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Search001Percent",
+            "value": 1590141.9821428168,
+            "unit": "ns/iter",
+            "extra": "iterations: 448\ncpu: 1590049.9776785711 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Neighbors100",
+            "value": 14701108.489361407,
+            "unit": "ns/iter",
+            "extra": "iterations: 47\ncpu: 14698755.510638293 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_NeighborsAll",
+            "value": 78639420.7499974,
+            "unit": "ns/iter",
+            "extra": "iterations: 8\ncpu: 78638008.62500003 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Neighbors1",
+            "value": 109646256.83333415,
+            "unit": "ns/iter",
+            "extra": "iterations: 6\ncpu: 109642844.83333324 ns\nthreads: 1"
           }
         ]
       }
