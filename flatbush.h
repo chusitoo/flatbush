@@ -246,31 +246,9 @@ inline size_t reserveAligned(std::vector<uint8_t>& ioData, size_t iDataSize) {
   return (kCacheLineSize - (bit_cast<uintptr_t>(ioData.data()) + gHeaderByteSize) % kCacheLineSize) % kCacheLineSize;
 }
 
-template <typename MaskType>
-inline
-    typename std::enable_if<std::is_unsigned<MaskType>::value && (sizeof(MaskType) <= sizeof(uint32_t)), size_t>::type
-    lowestSetBitIndex(MaskType iMask) noexcept {
+inline size_t lowestSetBitIndex(uint64_t iMask) noexcept {
 #if defined(__GNUC__) || defined(__clang__)
-  return static_cast<size_t>(__builtin_ctz(static_cast<uint32_t>(iMask)));
-#elif defined(_MSC_VER) && defined(FLATBUSH_USE_SIMD)
-  unsigned long wBitIndex;
-  _BitScanForward(&wBitIndex, iMask);
-  return static_cast<size_t>(wBitIndex);
-#else
-  size_t wBitIndex = 0UL;
-  for (; (iMask & 1U) == 0U; iMask >>= 1U) {
-    ++wBitIndex;
-  }
-  return wBitIndex;
-#endif
-}
-
-template <typename MaskType>
-inline
-    typename std::enable_if<std::is_unsigned<MaskType>::value && (sizeof(MaskType) == sizeof(uint64_t)), size_t>::type
-    lowestSetBitIndex(MaskType iMask) noexcept {
-#if defined(__GNUC__) || defined(__clang__)
-  return static_cast<size_t>(__builtin_ctzll(static_cast<uint64_t>(iMask)));
+  return static_cast<size_t>(__builtin_ctzll(iMask));
 #elif defined(_MSC_VER) && defined(_M_X64)
   unsigned long wBitIndex;
   _BitScanForward64(&wBitIndex, iMask);
@@ -278,45 +256,6 @@ inline
 #else
   size_t wBitIndex = 0UL;
   for (; (iMask & 1U) == 0U; iMask >>= 1U) {
-    ++wBitIndex;
-  }
-  return wBitIndex;
-#endif
-}
-
-template <typename MaskType>
-inline
-    typename std::enable_if<std::is_unsigned<MaskType>::value && (sizeof(MaskType) <= sizeof(uint32_t)), size_t>::type
-    highestSetBitIndex(MaskType iMask) noexcept {
-#if defined(__GNUC__) || defined(__clang__)
-  return static_cast<size_t>(std::numeric_limits<uint32_t>::digits - 1 - __builtin_clz(static_cast<uint32_t>(iMask)));
-#elif defined(_MSC_VER) && defined(FLATBUSH_USE_SIMD)
-  unsigned long wBitIndex;
-  _BitScanReverse(&wBitIndex, iMask);
-  return static_cast<size_t>(wBitIndex);
-#else
-  size_t wBitIndex = 0UL;
-  for (; iMask > 1U; iMask >>= 1U) {
-    ++wBitIndex;
-  }
-  return wBitIndex;
-#endif
-}
-
-template <typename MaskType>
-inline
-    typename std::enable_if<std::is_unsigned<MaskType>::value && (sizeof(MaskType) == sizeof(uint64_t)), size_t>::type
-    highestSetBitIndex(MaskType iMask) noexcept {
-#if defined(__GNUC__) || defined(__clang__)
-  return static_cast<size_t>(std::numeric_limits<unsigned long long>::digits - 1 -
-                             __builtin_clzll(static_cast<unsigned long long>(iMask)));
-#elif defined(_MSC_VER) && defined(_M_X64)
-  unsigned long wBitIndex;
-  _BitScanReverse64(&wBitIndex, iMask);
-  return static_cast<size_t>(wBitIndex);
-#else
-  size_t wBitIndex = 0UL;
-  for (; iMask > 1U; iMask >>= 1U) {
     ++wBitIndex;
   }
   return wBitIndex;
@@ -1313,11 +1252,12 @@ class Flatbush {
   void pack();
   void init(bool iIsPacked);
   template <typename IndexType>
-  void sort(detail::HilbertValues& iValues, size_t iLeft, size_t iRight, uint32_t iShift, std::vector<size_t>& ioStack);
+  void sort(detail::HilbertValueType* iValues, size_t iLeft, size_t iRight, uint32_t iShift, size_t iNodeSize) noexcept;
+  template <typename IndexType, uint32_t DigitBits>
+  void radixSort(
+      detail::HilbertValueType* iValues, size_t iLeft, size_t iRight, uint32_t iShift, size_t iNodeSize) noexcept;
   template <typename IndexType>
-  void sort(detail::HilbertValues& iValues, size_t iLeft, size_t iRight, std::vector<size_t>& ioStack);
-  template <typename IndexType>
-  void swap(detail::HilbertValues& iValues, size_t iLeft, size_t iRight) noexcept;
+  void insertionSort(detail::HilbertValueType* iValues, size_t iLeft, size_t iRight) noexcept;
 
   template <typename IndexType>
   inline const IndexType* indexes() const noexcept {
@@ -1486,13 +1426,11 @@ void Flatbush<ArrayType>::pack() {
 
   // sort items by their Hilbert value (for packing later)
   if (!std::is_sorted(wHilbertValues.begin(), wHilbertValues.end())) {
-    // one buffer serves every range the radix hands down to the comparison sort
-    std::vector<size_t> wSortStack;
-    sort<IndexType>(wHilbertValues,
-                    0U,
-                    wNumItems - 1U,
+    sort<IndexType>(wHilbertValues.data(),
+                    0UL,
+                    wNumItems - 1UL,
                     std::numeric_limits<detail::HilbertValueType>::digits,
-                    wSortStack);
+                    wNodeSize);
   }
 
   for (size_t wIdx = 0UL, wPosition = 0UL, wParentPosition = wNumItems; wIdx < mLevelBounds.size() - 1UL; ++wIdx) {
@@ -1515,189 +1453,135 @@ void Flatbush<ArrayType>::pack() {
   }
 }
 
-// MSD radix that permutes the boxes in place by cycle following, so it needs a histogram
-// but no scratch copy. The node granularity cutoff usually stops it after two passes: one
-// byte splits a million items 256 ways, and a second lands every bucket inside a node.
+// In-place MSD radix dispatch: stops once a range fits inside one node, uses insertion sort for
+// tiny ranges, 4-bit radix (256 B stack) for small buckets, and 8-bit radix for large buckets.
 template <typename ArrayType>
 template <typename IndexType>
 void Flatbush<ArrayType>::sort(
-    detail::HilbertValues& iValues, size_t iLeft, size_t iRight, uint32_t iShift, std::vector<size_t>& ioStack) {
-  // Below this a histogram costs more than the comparison sort it would replace
-  static constexpr auto kRadixCutoff = 512UL;
-  static constexpr auto kRadixBits = 8U;
-  static constexpr auto kDigits = 1UL << kRadixBits;
+    detail::HilbertValueType* iValues, size_t iLeft, size_t iRight, uint32_t iShift, size_t iNodeSize) noexcept {
+  static constexpr auto kInsertCutoff = 16UL;
+  static constexpr auto kFourBitCutoff = 256UL;
+
+  // Membership is settled once a range lies inside one node; order within a node cannot change its box
+  const auto wNodeSize = static_cast<uint32_t>(iNodeSize);
+  if (static_cast<uint32_t>(iLeft) / wNodeSize >= static_cast<uint32_t>(iRight) / wNodeSize) {
+    return;
+  }
+
+  const auto wCount = iRight - iLeft + 1UL;
+  if (wCount <= kInsertCutoff) {
+    insertionSort<IndexType>(iValues, iLeft, iRight);
+  } else if (wCount <= kFourBitCutoff || (iShift & 7U) != 0U) {
+    radixSort<IndexType, 4U>(iValues, iLeft, iRight, iShift, iNodeSize);
+  } else {
+    radixSort<IndexType, 8U>(iValues, iLeft, iRight, iShift, iNodeSize);
+  }
+}
+
+// In-place MSD radix pass that permutes values, boxes, and indexes by rotating each cycle through
+// locals (one read + one write per moved element, zero heap allocation).
+template <typename ArrayType>
+template <typename IndexType, uint32_t DigitBits>
+void Flatbush<ArrayType>::radixSort(
+    detail::HilbertValueType* iValues, size_t iLeft, size_t iRight, uint32_t iShift, size_t iNodeSize) noexcept {
+  static constexpr auto kDigits = 1UL << DigitBits;
   static constexpr auto kDigitMask = static_cast<detail::HilbertValueType>(kDigits - 1UL);
-  const auto wNodeSize = nodeSize();
-  const auto wShift = iShift - kRadixBits;
+  const auto wCount = iRight - iLeft + 1UL;
+  auto* const wBoxes = &mBoxes[0];
+  auto* const wIndexes = indexes<IndexType>();
 
-  // Membership is settled once a range lies inside one node, exactly as the quicksort has it
-  if (iLeft / wNodeSize >= iRight / wNodeSize) {
-    return;
-  }
+  while (iShift >= DigitBits) {
+    iShift -= DigitBits;
+    // Positions are bounded by the uint32_t item count, so counts and cursors need no more width
+    std::array<uint32_t, kDigits> wBucketEnd {};
 
-  // A short range cannot repay a whole histogram, so hand it to the comparison sort
-  if (iRight - iLeft < kRadixCutoff) {
-    sort<IndexType>(iValues, iLeft, iRight, ioStack);
-    return;
-  }
+    for (auto wIdx = iLeft; wIdx <= iRight; ++wIdx) {
+      ++wBucketEnd[(iValues[wIdx] >> iShift) & kDigitMask];
+    }
 
-  // Positions are bounded by the uint32_t item count, so the cursors need no more width
-  std::array<uint32_t, kDigits> wBucketEnd = { 0 };
-  std::array<uint32_t, kDigits> wCursor = { 0 };
+    // All keys share this digit: skip permutation and advance straight to the next digit
+    if (wBucketEnd[(iValues[iLeft] >> iShift) & kDigitMask] == wCount) {
+      continue;
+    }
 
-  for (auto wIdx = iLeft; wIdx <= iRight; ++wIdx) {
-    ++wBucketEnd[(iValues[wIdx] >> wShift) & kDigitMask];
-  }
+    std::array<uint32_t, kDigits> wCursor;
+    auto wRunning = static_cast<uint32_t>(iLeft);
 
-  auto wRunning = static_cast<uint32_t>(iLeft);
+    for (size_t wDigit = 0UL; wDigit < kDigits; ++wDigit) {
+      wCursor[wDigit] = wRunning;
+      wRunning += wBucketEnd[wDigit];
+      wBucketEnd[wDigit] = wRunning;
+    }
 
-  for (size_t wDigit = 0UL; wDigit < kDigits; ++wDigit) {
-    wCursor[wDigit] = wRunning;
-    wRunning += wBucketEnd[wDigit];
-    wBucketEnd[wDigit] = wRunning;
-  }
+    // Settling every bucket before the last leaves the last bucket holding only its own elements
+    for (size_t wDigit = 0UL; wDigit + 1UL < kDigits; ++wDigit) {
+      while (wCursor[wDigit] < wBucketEnd[wDigit]) {
+        const auto wSource = static_cast<size_t>(wCursor[wDigit]);
+        auto wKey = iValues[wSource];
+        auto wTarget = (wKey >> iShift) & kDigitMask;
 
-  // Each misplaced element is thrown straight at its own bucket's cursor, which drags another
-  // one back in return, so every swap settles at least one element and the cycles terminate
-  for (size_t wDigit = 0UL; wDigit < kDigits; ++wDigit) {
-    while (wCursor[wDigit] < wBucketEnd[wDigit]) {
-      const auto wTarget = (iValues[wCursor[wDigit]] >> wShift) & kDigitMask;
+        if (wTarget != wDigit) {
+          auto wBox = wBoxes[wSource];
+          auto wIndex = wIndexes[wSource];
 
-      if (wTarget != wDigit) {
-        swap<IndexType>(iValues, wCursor[wDigit], wCursor[wTarget]);
+          do {
+            const auto wDest = static_cast<size_t>(wCursor[wTarget]++);
+            std::swap(wKey, iValues[wDest]);
+            std::swap(wBox, wBoxes[wDest]);
+            std::swap(wIndex, wIndexes[wDest]);
+            wTarget = (wKey >> iShift) & kDigitMask;
+          } while (wTarget != wDigit);
+
+          iValues[wSource] = wKey;
+          wBoxes[wSource] = wBox;
+          wIndexes[wSource] = wIndex;
+        }
+
+        ++wCursor[wDigit];
+      }
+    }
+
+    if (iShift == 0U) {
+      return;
+    }
+
+    auto wStart = static_cast<uint32_t>(iLeft);
+
+    for (size_t wDigit = 0UL; wDigit < kDigits; ++wDigit) {
+      if (wBucketEnd[wDigit] > wStart + 1U) {
+        sort<IndexType>(iValues, wStart, wBucketEnd[wDigit] - 1U, iShift, iNodeSize);
       }
 
-      ++wCursor[wTarget];
+      wStart = wBucketEnd[wDigit];
     }
-  }
 
-  if (wShift == 0U) {
     return;
-  }
-
-  auto wStart = static_cast<uint32_t>(iLeft);
-
-  for (size_t wDigit = 0UL; wDigit < kDigits; ++wDigit) {
-    if (wBucketEnd[wDigit] > wStart + 1U) {
-      sort<IndexType>(iValues, wStart, wBucketEnd[wDigit] - 1U, wShift, ioStack);
-    }
-
-    wStart = wBucketEnd[wDigit];
   }
 }
 
-// custom quicksort that partially sorts bbox data alongside the hilbert values
 template <typename ArrayType>
 template <typename IndexType>
-void Flatbush<ArrayType>::sort(detail::HilbertValues& iValues,
-                               size_t iLeft,
-                               size_t iRight,
-                               std::vector<size_t>& ioStack) {
-  // Scale the initial stack capacity with the sortable key width; the vector grows if a pivot goes bad
-  static constexpr auto kStackReserve = 4UL * std::numeric_limits<detail::HilbertValueType>::digits;
-  const auto wNodeSize = nodeSize();
-  auto& wStack = ioStack;
-  wStack.clear();
-  wStack.reserve(kStackReserve);
-  wStack.push_back(iLeft);
-  wStack.push_back(iRight);
+void Flatbush<ArrayType>::insertionSort(detail::HilbertValueType* iValues, size_t iLeft, size_t iRight) noexcept {
+  auto* const wBoxes = &mBoxes[0];
+  auto* const wIndexes = indexes<IndexType>();
 
-  while (wStack.size() > 1) {
-    const auto wRight = wStack.back();
-    wStack.pop_back();
-    const auto wLeft = wStack.back();
-    wStack.pop_back();
+  for (auto wPos = iLeft + 1UL; wPos <= iRight; ++wPos) {
+    const auto wKey = iValues[wPos];
+    const auto wBox = wBoxes[wPos];
+    const auto wIndex = wIndexes[wPos];
+    auto wSlot = wPos;
 
-    // Once a range lies inside one node its membership is already settled, and order within
-    // a node cannot change that node's bounding box, so there is nothing left to sort
-    if (wLeft / wNodeSize < wRight / wNodeSize) {
-      const auto wStart = iValues[wLeft];
-      const auto wMid = iValues[(wLeft + wRight) >> 1];
-      const auto wEnd = iValues[wRight];
-      const auto wPivot = ((wStart > wMid) != (wStart > wEnd)) ? wStart
-                          : ((wMid < wStart) != (wMid < wEnd)) ? wMid
-                                                               : wEnd;
-      auto wPivotLeft = wLeft - 1UL;
-      auto wPivotRight = wRight + 1UL;
-
-#if defined(FLATBUSH_USE_SIMD)
-#if FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX512
-      static constexpr size_t kSortBatch = sizeof(__m512i) / sizeof(detail::HilbertValueType);
-      const auto wPivotVec = _mm512_set1_epi32(static_cast<int32_t>(wPivot));
-      const auto wScanMask = [&](size_t iPos, bool iScanLeft) noexcept -> uint32_t {
-        const auto wVals = _mm512_loadu_si512(&iValues[iPos]);
-        return iScanLeft ? _mm512_cmp_epu32_mask(wPivotVec, wVals, _MM_CMPINT_LE)
-                         : _mm512_cmp_epu32_mask(wVals, wPivotVec, _MM_CMPINT_LE);
-      };
-#elif FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX2
-      static constexpr size_t kSortBatch = sizeof(__m256i) / sizeof(detail::HilbertValueType);
-      const auto wPivotVec = _mm256_xor_si256(_mm256_set1_epi32(static_cast<int32_t>(wPivot)), detail::kWideIndexBias);
-      const auto wScanMask = [&](size_t iPos, bool iScanLeft) noexcept -> uint32_t {
-        const auto wVals = _mm256_xor_si256(_mm256_loadu_si256(detail::bit_cast<const __m256i*>(&iValues[iPos])),
-                                            detail::kWideIndexBias);
-        const auto wCmp = iScanLeft ? _mm256_cmpgt_epi32(wPivotVec, wVals) : _mm256_cmpgt_epi32(wVals, wPivotVec);
-        return ~static_cast<uint32_t>(_mm256_movemask_ps(_mm256_castsi256_ps(wCmp))) & 0xFFU;
-      };
-#else
-      static constexpr size_t kSortBatch = sizeof(__m128i) / sizeof(detail::HilbertValueType);
-      const auto wPivotVec = _mm_xor_si128(_mm_set1_epi32(static_cast<int32_t>(wPivot)), detail::kOffset32);
-      const auto wScanMask = [&](size_t iPos, bool iScanLeft) noexcept -> uint32_t {
-        const auto wVals = _mm_xor_si128(_mm_loadu_si128(detail::bit_cast<const __m128i*>(&iValues[iPos])),
-                                         detail::kOffset32);
-        const auto wCmp = iScanLeft ? _mm_cmpgt_epi32(wPivotVec, wVals) : _mm_cmpgt_epi32(wVals, wPivotVec);
-        return ~static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(wCmp))) & 0xFU;
-      };
-#endif
-#endif  // defined(FLATBUSH_USE_SIMD)
-
-      while (true) {
-#if defined(FLATBUSH_USE_SIMD)
-        // SIMD-accelerated left scan: skip batches where all values < pivot
-        for (auto wPos = wPivotLeft + 1; wPos + kSortBatch <= wPivotRight; wPos += kSortBatch, wPivotLeft = wPos - 1) {
-          if (const auto wMask = wScanMask(wPos, true)) {
-            wPivotLeft = wPos + detail::lowestSetBitIndex(wMask) - 1;
-            break;
-          }
-        }
-#endif  // defined(FLATBUSH_USE_SIMD)
-        while (iValues[++wPivotLeft] < wPivot);
-
-#if defined(FLATBUSH_USE_SIMD)
-        // SIMD-accelerated right scan: skip batches where all values > pivot
-        for (auto wPos = wPivotRight - kSortBatch; wPivotRight > wPivotLeft + kSortBatch;
-             wPos -= kSortBatch, wPivotRight -= kSortBatch) {
-          if (const auto wMask = wScanMask(wPos, false)) {
-            wPivotRight = wPos + detail::highestSetBitIndex(wMask) + 1;
-            break;
-          }
-        }
-#endif  // defined(FLATBUSH_USE_SIMD)
-        while (iValues[--wPivotRight] > wPivot);
-
-        if (wPivotLeft >= wPivotRight) {
-          break;
-        }
-
-        swap<IndexType>(iValues, wPivotLeft, wPivotRight);
-      }
-
-      wStack.push_back(wLeft);
-      wStack.push_back(wPivotRight);
-      wStack.push_back(wPivotRight + 1UL);
-      wStack.push_back(wRight);
+    while (wSlot > iLeft && iValues[wSlot - 1UL] > wKey) {
+      iValues[wSlot] = iValues[wSlot - 1UL];
+      wBoxes[wSlot] = wBoxes[wSlot - 1UL];
+      wIndexes[wSlot] = wIndexes[wSlot - 1UL];
+      --wSlot;
     }
+
+    iValues[wSlot] = wKey;
+    wBoxes[wSlot] = wBox;
+    wIndexes[wSlot] = wIndex;
   }
-}
-
-// swap two values and two corresponding boxes
-template <typename ArrayType>
-template <typename IndexType>
-void Flatbush<ArrayType>::swap(detail::HilbertValues& iValues, size_t iLeft, size_t iRight) noexcept {
-  std::swap(iValues[iLeft], iValues[iRight]);
-  std::swap(mBoxes[iLeft], mBoxes[iRight]);
-
-  auto wIndexes = indexes<IndexType>();
-  std::swap(wIndexes[iLeft], wIndexes[iRight]);
 }
 
 template <typename ArrayType>
