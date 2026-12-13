@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797173875897,
+  "lastUpdate": 1797177512495,
   "repoUrl": "https://github.com/chusitoo/flatbush",
   "entries": {
     "Benchmark": [
@@ -20224,6 +20224,72 @@ window.BENCHMARK_DATA = {
             "value": 151041860.79999807,
             "unit": "ns/iter",
             "extra": "iterations: 5\ncpu: 151020523.39999992 ns\nthreads: 1"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "chusitoo@gmail.com",
+            "name": "Alex Emirov",
+            "username": "chusitoo"
+          },
+          "committer": {
+            "email": "chusitoo@gmail.com",
+            "name": "Alex Emirov",
+            "username": "chusitoo"
+          },
+          "distinct": true,
+          "id": "b29f21c120dadfca7f5f3499ab2abdc574e8b598",
+          "message": "Add SIMD implementations for boxContains with float and double types",
+          "timestamp": "2026-12-13T15:37:47Z",
+          "tree_id": "766a2f0fc924f05f9e26bdee693df9caf04c87f4",
+          "url": "https://github.com/chusitoo/flatbush/commit/b29f21c120dadfca7f5f3499ab2abdc574e8b598"
+        },
+        "date": 1797177511497,
+        "tool": "googlecpp",
+        "benches": [
+          {
+            "name": "BM_Index1M",
+            "value": 57100400.249999225,
+            "unit": "ns/iter",
+            "extra": "iterations: 12\ncpu: 57093891.49999999 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Search10Percent",
+            "value": 32203166.6666672,
+            "unit": "ns/iter",
+            "extra": "iterations: 21\ncpu: 32195355.333333332 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Search1Percent",
+            "value": 11216281.652777757,
+            "unit": "ns/iter",
+            "extra": "iterations: 72\ncpu: 11213057.902777774 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Search001Percent",
+            "value": 939226.1879194608,
+            "unit": "ns/iter",
+            "extra": "iterations: 745\ncpu: 939127.2912751678 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Neighbors100",
+            "value": 12043765.99999995,
+            "unit": "ns/iter",
+            "extra": "iterations: 59\ncpu: 12040099.915254233 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_NeighborsAll",
+            "value": 54282306.89999936,
+            "unit": "ns/iter",
+            "extra": "iterations: 10\ncpu: 54272381.29999994 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_Neighbors1",
+            "value": 110728737.99999882,
+            "unit": "ns/iter",
+            "extra": "iterations: 6\ncpu: 110712314.16666669 ns\nthreads: 1"
           }
         ]
       }
