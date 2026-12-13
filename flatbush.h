@@ -1326,16 +1326,6 @@ class Flatbush {
   }
 
   template <typename IndexType>
-  inline IndexType getIndex(size_t iPosition) const noexcept {
-    return indexes<IndexType>()[iPosition];
-  }
-
-  template <typename IndexType>
-  inline void setIndex(size_t iPosition, IndexType iValue) noexcept {
-    indexes<IndexType>()[iPosition] = iValue;
-  }
-
-  template <typename IndexType>
   static constexpr IndexType encodeNodeIndex(size_t iPosition) noexcept {
     return static_cast<IndexType>(iPosition << 2U);  // for binary compatibility with JS
   }
@@ -1434,22 +1424,26 @@ template <typename ArrayType>
 template <typename IndexType>
 void Flatbush<ArrayType>::pack() {
   const auto wNumItems = static_cast<IndexType>(numItems());
+  auto* const wBoxes = &mBoxes[0];
+  auto* const wIndexes = indexes<IndexType>();
+  auto wBounds = mBounds;
 
   for (IndexType wPosition = 0U; wPosition < wNumItems; ++wPosition) {
-    setIndex<IndexType>(wPosition, wPosition);
-    detail::updateBounds(mBounds, mBoxes[wPosition]);
+    wIndexes[wPosition] = wPosition;
+    detail::updateBounds(wBounds, wBoxes[wPosition]);
   }
+  mBounds = wBounds;
 
   const auto wNodeSize = nodeSize();
 
   if (wNumItems <= wNodeSize) {
-    setIndex<IndexType>(wNumItems, 0U);
-    mBoxes[wNumItems] = mBounds;
+    wIndexes[wNumItems] = 0U;
+    wBoxes[wNumItems] = wBounds;
     return;
   }
 
   // map item centers into Hilbert coordinate space and calculate Hilbert values
-  auto wHilbertValues = detail::computeHilbertValues(wNumItems, mBounds, mBoxes);
+  auto wHilbertValues = detail::computeHilbertValues(wNumItems, wBounds, mBoxes);
 
   // sort items by their Hilbert value (for packing later)
   if (!std::is_sorted(wHilbertValues.begin(), wHilbertValues.end())) {
@@ -1466,16 +1460,16 @@ void Flatbush<ArrayType>::pack() {
     // generate a parent node for each block of consecutive <nodeSize> nodes
     while (wPosition < wEnd) {
       const auto wNodeIndex = encodeNodeIndex<IndexType>(wPosition);
-      auto wNodeBox = mBoxes[wPosition];
+      auto wNodeBox = wBoxes[wPosition++];
 
       // calculate bbox for the new node
-      for (size_t wCount = 0UL; wCount < wNodeSize && wPosition < wEnd; ++wCount, ++wPosition) {
-        detail::updateBounds(wNodeBox, mBoxes[wPosition]);
+      for (size_t wCount = 1UL; wCount < wNodeSize && wPosition < wEnd; ++wCount, ++wPosition) {
+        detail::updateBounds(wNodeBox, wBoxes[wPosition]);
       }
 
       // add the new node to the tree data
-      setIndex<IndexType>(wParentPosition, wNodeIndex);
-      mBoxes[wParentPosition++] = wNodeBox;
+      wIndexes[wParentPosition] = wNodeIndex;
+      wBoxes[wParentPosition++] = wNodeBox;
     }
   }
 }
@@ -1629,6 +1623,7 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
   }
 
   const auto wNumItems = numItems();
+  const auto* const wIndexes = indexes<IndexType>();
   size_t wNumResults = 0UL;
 
   if (kDefaultVisitorFn) {
@@ -1640,13 +1635,13 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
   const auto wVisitContained = [&](size_t iStart, size_t iEnd) -> bool {
     if (kDefaultFilterFn && kDefaultVisitorFn) {
       auto& wResults = detail::bit_cast<const DefaultVisitor*>(&iVisitorFn)->mResults;
-      const auto wBegin = indexes<IndexType>() + iStart;
+      const auto wBegin = wIndexes + iStart;
       const auto wCopyCount = std::min(iEnd - iStart, iMaxResults - wNumResults);
       wResults.insert(wResults.end(), wBegin, wBegin + wCopyCount);
       wNumResults += wCopyCount;
     } else {
       for (size_t wPosition = iStart; wPosition < iEnd && wNumResults < iMaxResults; ++wPosition) {
-        const auto wIndex = getIndex<IndexType>(wPosition);
+        const auto wIndex = wIndexes[wPosition];
 
         if (iFilterFn(wIndex, mBoxes[wPosition])) {
           ++wNumResults;
@@ -1669,7 +1664,7 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
   const auto wNodeSize = nodeSize();
   std::vector<SearchNode<IndexType>> wQueue;
   wQueue.reserve(wNodeSize << 2U);
-  wQueue.emplace_back(getIndex<IndexType>(mBoxes.size() - 1UL), mLevelBounds.size() - 2UL);
+  wQueue.emplace_back(wIndexes[mBoxes.size() - 1UL], mLevelBounds.size() - 2UL);
 
   while (!wQueue.empty() && wNumResults < iMaxResults) {
     const auto wNode = wQueue.back();
@@ -1684,7 +1679,7 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
       auto wCount = wNodeSize;
 
       for (auto wDepth = wLevel; wDepth > 0UL; --wDepth) {
-        wNodeIndex = decodeNodeIndex(getIndex<IndexType>(wNodeIndex));
+        wNodeIndex = decodeNodeIndex(wIndexes[wNodeIndex]);
         wCount = std::min(wCount * wNodeSize, wNumItems);
       }
 
@@ -1717,7 +1712,7 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
             return false;
           }
 
-          wQueue.emplace_back(getIndex<IndexType>(wPosition) | (wChildContained ? 1U : 0U), wChildLevel);
+          wQueue.emplace_back(wIndexes[wPosition] | (wChildContained ? 1U : 0U), wChildLevel);
         }
       }
     } else {
@@ -1736,7 +1731,7 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
           const auto wLane = detail::lowestSetBitIndex(wMask);
           wMask &= wMask - 1U;
           const auto wPosition = wStart + wLane;
-          const auto wIndex = getIndex<IndexType>(wPosition);
+          const auto wIndex = wIndexes[wPosition];
 
           if (iFilterFn(wIndex, mBoxes[wPosition])) {
             ++wNumResults;
@@ -1812,6 +1807,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
 
   const auto wNumItems = numItems();
   const auto wNodeSize = nodeSize();
+  const auto* const wIndexes = indexes<IndexType>();
   const auto wReturnAll = kCanReturnAll && iMaxResults >= wNumItems &&
                           (iMaxDistance >= gMaxDistance ||
                            detail::computeMaxDistanceSquared(iPoint, mBounds) <= wThreshold);
@@ -1827,7 +1823,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
   if (wReturnAll) {
     for (size_t wPosition = 0UL; wPosition < wNumItems; ++wPosition) {
       const auto wDistance = static_cast<double>(iDistanceFn(iPoint, mBoxes[wPosition]));
-      wQueue.emplace_back(getIndex<IndexType>(wPosition), 0UL, wDistance);
+      wQueue.emplace_back(wIndexes[wPosition], 0UL, wDistance);
     }
 
     std::sort(wQueue.begin(), wQueue.end());
@@ -1856,7 +1852,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
 
   // A greedy first descent finds a real leaf to bound by, queueing every sibling it scores on the way
   if (kCanBound && wTrackNearest && mLevelBounds.size() > 2UL) {
-    auto wNodeIndex = decodeNodeIndex(getIndex<IndexType>(mBoxes.size() - 1UL));
+    auto wNodeIndex = decodeNodeIndex(wIndexes[mBoxes.size() - 1UL]);
 
     for (auto wLevel = mLevelBounds.size() - 2UL;; --wLevel) {
       const auto wEnd = std::min(wNodeIndex + wNodeSize, mLevelBounds[wLevel]);
@@ -1879,7 +1875,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
         break;
       }
 
-      wNodeIndex = decodeNodeIndex(getIndex<IndexType>(wQueue[wBestSlot].mId));
+      wNodeIndex = decodeNodeIndex(wIndexes[wQueue[wBestSlot].mId]);
       wQueue.erase(wQueue.begin() + static_cast<ptrdiff_t>(wBestSlot));
     }
 
@@ -1905,13 +1901,13 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
     if (wEntry.mLevel == 0U) {
       // Leaf item: emit directly to the visitor
       const auto wPosition = wEntry.mId;
-      if (!iVisitorFn(getIndex<IndexType>(wPosition), mBoxes[wPosition], wEntry.mDistance)) {
+      if (!iVisitorFn(wIndexes[wPosition], mBoxes[wPosition], wEntry.mDistance)) {
         return false;
       }
       ++wNumResults;
     } else {
       // Node entry: prefetch and enqueue children within the current distance bound
-      const auto wNodeIndex = decodeNodeIndex(getIndex<IndexType>(wEntry.mId));
+      const auto wNodeIndex = decodeNodeIndex(wIndexes[wEntry.mId]);
       const auto wLevel = static_cast<size_t>(wEntry.mLevel - 1U);
       const auto wLevelEnd = mLevelBounds[wLevel];
       const auto wLastAtLevel = wLevelEnd - 1UL;
@@ -1923,7 +1919,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
       if (!wTrackNearest && !wQueue.empty()) {
         const auto& wNext = wUseHeap ? wQueue.front() : wQueue.back();
         if (wNext.mLevel != 0U) {
-          const auto wNextIndex = decodeNodeIndex(getIndex<IndexType>(wNext.mId));
+          const auto wNextIndex = decodeNodeIndex(wIndexes[wNext.mId]);
           const auto wNextEnd = std::min(wNextIndex + wNodeSize, mLevelBounds[wNext.mLevel - 1U]);
           detail::prefetchNode(&mBoxes[wNextIndex], wNextEnd - wNextIndex);
         }
@@ -1937,7 +1933,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
         const auto wDistance = static_cast<double>(iDistanceFn(iPoint, mBoxes[wPosition]));
 
         if (wDistance <= wBound) {
-          if (!wInternalNode && !iFilterFn(getIndex<IndexType>(wPosition), mBoxes[wPosition])) {
+          if (!wInternalNode && !iFilterFn(wIndexes[wPosition], mBoxes[wPosition])) {
             continue;
           }
 
