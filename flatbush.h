@@ -1312,8 +1312,8 @@ class Flatbush {
   template <typename IndexType, uint32_t DigitBits>
   void radixSort(
       detail::HilbertValueType* iValues, size_t iLeft, size_t iRight, uint32_t iShift, size_t iNodeSize) noexcept;
-  template <typename IndexType>
-  void insertionSort(detail::HilbertValueType* iValues, size_t iLeft, size_t iRight) noexcept;
+  template <typename IndexType, size_t MaxCount>
+  void rankSort(const detail::HilbertValueType* iValues, size_t iLeft, size_t iRight) noexcept;
 
   template <typename IndexType>
   inline const IndexType* indexes() const noexcept {
@@ -1474,14 +1474,15 @@ void Flatbush<ArrayType>::pack() {
   }
 }
 
-// In-place MSD radix dispatch: stops once a range fits inside one node, uses insertion sort for
-// tiny ranges, 4-bit radix (256 B stack) for small buckets, and 8-bit radix for large buckets.
+// In-place MSD radix dispatch: stops once a range fits inside one node, uses a vectorizable
+// rank-count sort for tiny ranges, 4-bit radix (256 B stack) for small buckets, and 8-bit radix
+// for large buckets.
 template <typename ArrayType>
 template <typename IndexType>
 void Flatbush<ArrayType>::sort(
     detail::HilbertValueType* iValues, size_t iLeft, size_t iRight, uint32_t iShift, size_t iNodeSize) noexcept {
-  static constexpr auto kInsertCutoff = 16UL;
-  static constexpr auto kFourBitCutoff = 256UL;
+  static constexpr size_t kRankCutoff = 24UL;
+  static constexpr size_t kFourBitCutoff = 256UL;
 
   // Membership is settled once a range lies inside one node; order within a node cannot change its box
   const auto wNodeSize = static_cast<uint32_t>(iNodeSize);
@@ -1490,8 +1491,8 @@ void Flatbush<ArrayType>::sort(
   }
 
   const auto wCount = iRight - iLeft + 1UL;
-  if (wCount <= kInsertCutoff) {
-    insertionSort<IndexType>(iValues, iLeft, iRight);
+  if (wCount <= kRankCutoff) {
+    rankSort<IndexType, kRankCutoff>(iValues, iLeft, iRight);
   } else if (wCount <= kFourBitCutoff || (iShift & 7U) != 0U) {
     radixSort<IndexType, 4U>(iValues, iLeft, iRight, iShift, iNodeSize);
   } else {
@@ -1580,29 +1581,36 @@ void Flatbush<ArrayType>::radixSort(
   }
 }
 
+// Sorts a small slice by counting each key's rank so the comparisons stay branchless and vectorize.
+// Boxes and indexes are scattered into stack scratch and copied back; Hilbert values are not read again.
 template <typename ArrayType>
-template <typename IndexType>
-void Flatbush<ArrayType>::insertionSort(detail::HilbertValueType* iValues, size_t iLeft, size_t iRight) noexcept {
-  auto* const wBoxes = &mBoxes[0];
-  auto* const wIndexes = indexes<IndexType>();
+template <typename IndexType, size_t MaxCount>
+void Flatbush<ArrayType>::rankSort(const detail::HilbertValueType* iValues, size_t iLeft, size_t iRight) noexcept {
+  const auto wCount = iRight - iLeft + 1UL;
+  const auto* const wKeys = iValues + iLeft;
+  auto* const wBoxes = &mBoxes[iLeft];
+  auto* const wIndexes = indexes<IndexType>() + iLeft;
+  std::array<Box<ArrayType>, MaxCount> wSortedBoxes;
+  std::array<IndexType, MaxCount> wSortedIndexes;
 
-  for (auto wPos = iLeft + 1UL; wPos <= iRight; ++wPos) {
-    const auto wKey = iValues[wPos];
-    const auto wBox = wBoxes[wPos];
-    const auto wIndex = wIndexes[wPos];
-    auto wSlot = wPos;
+  for (size_t wIdx = 0UL; wIdx < wCount; ++wIdx) {
+    const auto wKey = wKeys[wIdx];
+    uint32_t wRank = 0U;
 
-    while (wSlot > iLeft && iValues[wSlot - 1UL] > wKey) {
-      iValues[wSlot] = iValues[wSlot - 1UL];
-      wBoxes[wSlot] = wBoxes[wSlot - 1UL];
-      wIndexes[wSlot] = wIndexes[wSlot - 1UL];
-      --wSlot;
+    for (size_t wOther = 0UL; wOther < wIdx; ++wOther) {
+      wRank += static_cast<uint32_t>(wKeys[wOther] <= wKey);
     }
 
-    iValues[wSlot] = wKey;
-    wBoxes[wSlot] = wBox;
-    wIndexes[wSlot] = wIndex;
+    for (size_t wOther = wIdx + 1UL; wOther < wCount; ++wOther) {
+      wRank += static_cast<uint32_t>(wKeys[wOther] < wKey);
+    }
+
+    wSortedBoxes[wRank] = wBoxes[wIdx];
+    wSortedIndexes[wRank] = wIndexes[wIdx];
   }
+
+  std::memcpy(wBoxes, wSortedBoxes.data(), wCount * sizeof(Box<ArrayType>));
+  std::memcpy(wIndexes, wSortedIndexes.data(), wCount * sizeof(IndexType));
 }
 
 template <typename ArrayType>
