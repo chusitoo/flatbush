@@ -496,25 +496,6 @@ FLATBUSH_CONSTEXPR_14 inline double computeMaxDistanceSquared(const Point<ArrayT
 static constexpr auto kShuffleUnpackLo = _MM_SHUFFLE(1, 0, 1, 0);
 static constexpr auto kShuffleUnpackHi = _MM_SHUFFLE(3, 2, 3, 2);
 static constexpr auto kShuffleBlendMinMax = _MM_SHUFFLE(3, 2, 1, 0);
-static const auto kOffset32 = _mm_set1_epi32(std::numeric_limits<int32_t>::min());
-static const auto kUnsignedBiasPd = _mm_set1_pd(2147483648.0);
-static const auto kZeroPd = _mm_setzero_pd();
-
-#if FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX512
-static const auto kLaneIndices32 = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
-// clang-format off
-static const auto kLaneIndices16 = _mm512_set_epi16(31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16,
-                                                    15, 14, 13, 12, 11, 10,  9,  8,  7,  6,  5,  4,  3,  2,  1,  0);
-// clang-format on
-#elif FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX2
-static const auto kWideIndexBias = _mm256_set1_epi32(std::numeric_limits<int32_t>::min());
-static const auto kLaneIndices32 = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
-static const auto kLaneIndices16 = _mm256_setr_epi16(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
-static const auto kNarrowIndexBias = _mm256_set1_epi16(std::numeric_limits<int16_t>::min());
-#else
-static const auto kLaneIndices16 = _mm_setr_epi16(0, 1, 2, 3, 4, 5, 6, 7);
-static const auto kNarrowIndexBias = _mm_set1_epi16(std::numeric_limits<int16_t>::min());
-#endif
 
 // True when no lane of a comparison mask is set
 inline bool isNoneSet(__m128 iMask) noexcept {
@@ -566,8 +547,9 @@ inline bool boxesIntersect<int32_t>(const Box<int32_t>& iQuery, const Box<int32_
 template <>
 inline bool boxesIntersect<uint32_t>(const Box<uint32_t>& iQuery, const Box<uint32_t>& iBox) noexcept {
   // Biasing into the signed domain turns the signed compare into an unsigned one
-  return boxesIntersectForIntegral(_mm_add_epi32(_mm_loadu_si128(bit_cast<const __m128i*>(&iQuery.mMinX)), kOffset32),
-                                   _mm_add_epi32(_mm_loadu_si128(bit_cast<const __m128i*>(&iBox.mMinX)), kOffset32));
+  const auto wOffset = _mm_set1_epi32(std::numeric_limits<int32_t>::min());
+  return boxesIntersectForIntegral(_mm_add_epi32(_mm_loadu_si128(bit_cast<const __m128i*>(&iQuery.mMinX)), wOffset),
+                                   _mm_add_epi32(_mm_loadu_si128(bit_cast<const __m128i*>(&iBox.mMinX)), wOffset));
 }
 
 template <>
@@ -599,7 +581,7 @@ inline void updateBounds<double>(Box<double>& ioSrc, const Box<double>& iBox) no
 
 inline double computeDistanceSquaredPd(__m128d iBoxMin, __m128d iBoxMax, __m128d iPoint) noexcept {
   // Compute axis distances - using max to clamp to zero
-  const auto wDist = _mm_max_pd(kZeroPd, _mm_max_pd(_mm_sub_pd(iBoxMin, iPoint), _mm_sub_pd(iPoint, iBoxMax)));
+  const auto wDist = _mm_max_pd(_mm_setzero_pd(), _mm_max_pd(_mm_sub_pd(iBoxMin, iPoint), _mm_sub_pd(iPoint, iBoxMax)));
   // Square and sum
   const auto wDistSq = _mm_mul_pd(wDist, wDist);
   const auto wResult = _mm_add_sd(wDistSq, _mm_unpackhi_pd(wDistSq, wDistSq));
@@ -692,8 +674,10 @@ inline double computeDistanceSquared<int32_t>(const Point<int32_t>& iPoint, cons
 
 template <>
 inline double computeDistanceSquared<uint32_t>(const Point<uint32_t>& iPoint, const Box<uint32_t>& iBox) noexcept {
-  const auto wWiden = [](__m128i iValues) noexcept {
-    return _mm_add_pd(_mm_cvtepi32_pd(_mm_add_epi32(iValues, kOffset32)), kUnsignedBiasPd);
+  const auto wOffset = _mm_set1_epi32(std::numeric_limits<int32_t>::min());
+  const auto wBias = _mm_set1_pd(2147483648.0);
+  const auto wWiden = [wOffset, wBias](__m128i iValues) noexcept {
+    return _mm_add_pd(_mm_cvtepi32_pd(_mm_add_epi32(iValues, wOffset)), wBias);
   };
   const auto wBox = _mm_loadu_si128(bit_cast<const __m128i*>(&iBox.mMinX));
   return computeDistanceSquaredPd(wWiden(wBox),
@@ -1021,21 +1005,23 @@ bool FlatbushBuilder<ArrayType>::validateLeafItems(const uint8_t* iIndexes, uint
       }
     }
 #elif FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX2
-    const auto wLimit = _mm256_xor_si256(_mm256_set1_epi32(wSignedNumItems), detail::kWideIndexBias);
+    const auto wBias = _mm256_set1_epi32(std::numeric_limits<int32_t>::min());
+    const auto wLimit = _mm256_xor_si256(_mm256_set1_epi32(wSignedNumItems), wBias);
     for (; wPosition + 8UL <= iNumItems; wPosition += 8UL) {
       const auto wValues = _mm256_xor_si256(_mm256_loadu_si256(detail::bit_cast<const __m256i*>(
                                                 iIndexes + wPosition * gWideIndexSize)),
-                                            detail::kWideIndexBias);
+                                            wBias);
       if (static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_cmpgt_epi32(wLimit, wValues))) != 0xFFFFFFFFU) {
         return false;
       }
     }
 #else  // FLATBUSH_USE_SIMD < FLATBUSH_USE_AVX2
-    const auto wLimit = _mm_xor_si128(_mm_set1_epi32(wSignedNumItems), detail::kOffset32);
+    const auto wBias = _mm_set1_epi32(std::numeric_limits<int32_t>::min());
+    const auto wLimit = _mm_xor_si128(_mm_set1_epi32(wSignedNumItems), wBias);
     for (; wPosition + 4UL <= iNumItems; wPosition += 4UL) {
       const auto wValues = _mm_xor_si128(_mm_loadu_si128(
                                              detail::bit_cast<const __m128i*>(iIndexes + wPosition * gWideIndexSize)),
-                                         detail::kOffset32);
+                                         wBias);
       if (_mm_movemask_epi8(_mm_cmpgt_epi32(wLimit, wValues)) != 0xFFFF) {
         return false;
       }
@@ -1052,21 +1038,23 @@ bool FlatbushBuilder<ArrayType>::validateLeafItems(const uint8_t* iIndexes, uint
       }
     }
 #elif FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX2
-    const auto wLimit = _mm256_xor_si256(_mm256_set1_epi16(wSignedNumItems), detail::kNarrowIndexBias);
+    const auto wBias = _mm256_set1_epi16(std::numeric_limits<int16_t>::min());
+    const auto wLimit = _mm256_xor_si256(_mm256_set1_epi16(wSignedNumItems), wBias);
     for (; wPosition + 16UL <= iNumItems; wPosition += 16UL) {
       const auto wValues = _mm256_xor_si256(_mm256_loadu_si256(detail::bit_cast<const __m256i*>(
                                                 iIndexes + wPosition * gNarrowIndexSize)),
-                                            detail::kNarrowIndexBias);
+                                            wBias);
       if (static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_cmpgt_epi16(wLimit, wValues))) != 0xFFFFFFFFU) {
         return false;
       }
     }
 #else  // FLATBUSH_USE_SIMD < FLATBUSH_USE_AVX2
-    const auto wLimit = _mm_xor_si128(_mm_set1_epi16(wSignedNumItems), detail::kNarrowIndexBias);
+    const auto wBias = _mm_set1_epi16(std::numeric_limits<int16_t>::min());
+    const auto wLimit = _mm_xor_si128(_mm_set1_epi16(wSignedNumItems), wBias);
     for (; wPosition + 8UL <= iNumItems; wPosition += 8UL) {
       const auto wValues = _mm_xor_si128(_mm_loadu_si128(
                                              detail::bit_cast<const __m128i*>(iIndexes + wPosition * gNarrowIndexSize)),
-                                         detail::kNarrowIndexBias);
+                                         wBias);
       if (_mm_movemask_epi8(_mm_cmpgt_epi16(wLimit, wValues)) != 0xFFFF) {
         return false;
       }
@@ -1105,8 +1093,8 @@ bool FlatbushBuilder<ArrayType>::validateInternalNodes(const uint8_t* iIndexes,
 
     if (kIsWideIndex) {
 #if FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX512
-      const auto wOffsets = _mm512_mullo_epi32(detail::kLaneIndices32,
-                                               _mm512_set1_epi32(static_cast<int32_t>(iNodeSize) * 4));
+      const auto wLaneIndices = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+      const auto wOffsets = _mm512_mullo_epi32(wLaneIndices, _mm512_set1_epi32(static_cast<int32_t>(iNodeSize) * 4));
       for (; wChildIndex + 15UL * iNodeSize < wChildEnd; wChildIndex += 16UL * iNodeSize, wParentIndex += 16UL) {
         const auto wExpected = _mm512_add_epi32(_mm512_set1_epi32(static_cast<int32_t>(wChildIndex << 2U)), wOffsets);
         const auto wStored = _mm512_loadu_si512(iIndexes + wParentIndex * gWideIndexSize);
@@ -1115,8 +1103,8 @@ bool FlatbushBuilder<ArrayType>::validateInternalNodes(const uint8_t* iIndexes,
         }
       }
 #elif FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX2
-      const auto wOffsets = _mm256_mullo_epi32(detail::kLaneIndices32,
-                                               _mm256_set1_epi32(static_cast<int32_t>(iNodeSize) * 4));
+      const auto wLaneIndices = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+      const auto wOffsets = _mm256_mullo_epi32(wLaneIndices, _mm256_set1_epi32(static_cast<int32_t>(iNodeSize) * 4));
       for (; wChildIndex + 7UL * iNodeSize < wChildEnd; wChildIndex += 8UL * iNodeSize, wParentIndex += 8UL) {
         const auto wExpected = _mm256_add_epi32(_mm256_set1_epi32(static_cast<int32_t>(wChildIndex << 2U)), wOffsets);
         const auto wStored = _mm256_loadu_si256(
@@ -1139,8 +1127,11 @@ bool FlatbushBuilder<ArrayType>::validateInternalNodes(const uint8_t* iIndexes,
 #endif
     } else {
 #if FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX512
-      const auto wOffsets = _mm512_mullo_epi16(detail::kLaneIndices16,
-                                               _mm512_set1_epi16(static_cast<int16_t>(iNodeSize * 4U)));
+      // clang-format off
+      const auto wLaneIndices = _mm512_set_epi16(31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16,
+                                                 15, 14, 13, 12, 11, 10,  9,  8,  7,  6,  5,  4,  3,  2,  1,  0);
+      // clang-format on
+      const auto wOffsets = _mm512_mullo_epi16(wLaneIndices, _mm512_set1_epi16(static_cast<int16_t>(iNodeSize * 4U)));
       for (; wChildIndex + 31UL * iNodeSize < wChildEnd; wChildIndex += 32UL * iNodeSize, wParentIndex += 32UL) {
         const auto wExpected = _mm512_add_epi16(_mm512_set1_epi16(static_cast<int16_t>(wChildIndex << 2U)), wOffsets);
         const auto wStored = _mm512_loadu_si512(iIndexes + wParentIndex * gNarrowIndexSize);
@@ -1149,8 +1140,8 @@ bool FlatbushBuilder<ArrayType>::validateInternalNodes(const uint8_t* iIndexes,
         }
       }
 #elif FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX2
-      const auto wOffsets = _mm256_mullo_epi16(detail::kLaneIndices16,
-                                               _mm256_set1_epi16(static_cast<int16_t>(iNodeSize * 4U)));
+      const auto wLaneIndices = _mm256_setr_epi16(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+      const auto wOffsets = _mm256_mullo_epi16(wLaneIndices, _mm256_set1_epi16(static_cast<int16_t>(iNodeSize * 4U)));
       for (; wChildIndex + 15UL * iNodeSize < wChildEnd; wChildIndex += 16UL * iNodeSize, wParentIndex += 16UL) {
         const auto wExpected = _mm256_add_epi16(_mm256_set1_epi16(static_cast<int16_t>(wChildIndex << 2U)), wOffsets);
         const auto wStored = _mm256_loadu_si256(
@@ -1160,8 +1151,8 @@ bool FlatbushBuilder<ArrayType>::validateInternalNodes(const uint8_t* iIndexes,
         }
       }
 #else  // FLATBUSH_USE_SIMD < FLATBUSH_USE_AVX2
-      const auto wOffsets = _mm_mullo_epi16(detail::kLaneIndices16,
-                                            _mm_set1_epi16(static_cast<int16_t>(iNodeSize * 4U)));
+      const auto wLaneIndices = _mm_setr_epi16(0, 1, 2, 3, 4, 5, 6, 7);
+      const auto wOffsets = _mm_mullo_epi16(wLaneIndices, _mm_set1_epi16(static_cast<int16_t>(iNodeSize * 4U)));
       for (; wChildIndex + 7UL * iNodeSize < wChildEnd; wChildIndex += 8UL * iNodeSize, wParentIndex += 8UL) {
         const auto wExpected = _mm_add_epi16(_mm_set1_epi16(static_cast<int16_t>(wChildIndex << 2U)), wOffsets);
         const auto wStored = _mm_loadu_si128(
