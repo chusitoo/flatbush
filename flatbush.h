@@ -192,6 +192,44 @@ struct Point {
   }
 };
 
+template <typename IndexType>
+struct SearchNode {
+  constexpr SearchNode(size_t iIndex, size_t iLevel) noexcept
+      : mIndex(static_cast<IndexType>(iIndex)), mLevel(static_cast<IndexType>(iLevel)) {}
+
+  IndexType mIndex;  // stored child offset (<< 2), low bit flags full containment
+  IndexType mLevel;
+};
+
+template <typename IndexType>
+struct NeighborNode {
+  // Left uninitialized on purpose: a default member initializer would make the default
+  // constructor non trivial, and inplace_merge then move constructs its whole temporary
+  // buffer on every call. Nothing reads a slot before the merge writes it.
+  // cppcheck-suppress uninitMemberVar
+  NeighborNode() noexcept = default;
+  constexpr NeighborNode(size_t iId, size_t iLevel, double iDistance) noexcept
+      : mId(static_cast<IndexType>(iId)), mLevel(static_cast<IndexType>(iLevel)), mDistance(iDistance) {}
+  constexpr bool operator<(const NeighborNode& iOther) const noexcept { return iOther.mDistance < mDistance; }
+
+  IndexType mId;     // leaf item/position when mLevel == 0, parent node position when mLevel > 0
+  IndexType mLevel;  // 0 for a leaf item, tree level + 1 for a node
+  double mDistance;
+};
+
+static_assert(std::is_trivially_default_constructible<NeighborNode<NarrowIndexType>>::value &&
+                  std::is_trivially_default_constructible<NeighborNode<WideIndexType>>::value,
+              "A non trivial default constructor makes inplace_merge build its whole buffer");
+
+struct BeyondDistance {
+  double mBound;
+
+  template <typename IndexType>
+  constexpr bool operator()(const NeighborNode<IndexType>& iItem) const noexcept {
+    return iItem.mDistance > mBound;
+  }
+};
+
 namespace detail {
 
 #if defined(__cpp_lib_bit_cast) && __cpp_lib_bit_cast >= 201806L
@@ -1319,35 +1357,6 @@ class Flatbush {
                      const DistanceFn& iDistanceFn,
                      Visitor& iVisitorFn) const;
 
-  template <typename IndexType>
-  struct SearchNode {
-    constexpr SearchNode(size_t iIndex, size_t iLevel) noexcept
-        : mIndex(static_cast<IndexType>(iIndex)), mLevel(static_cast<IndexType>(iLevel)) {}
-
-    IndexType mIndex;  // stored child offset (<< 2), low bit flags full containment
-    IndexType mLevel;
-  };
-
-  template <typename IndexType>
-  struct NeighborNode {
-    // Left uninitialized on purpose: a default member initializer would make the default
-    // constructor non trivial, and inplace_merge then move constructs its whole temporary
-    // buffer on every call. Nothing reads a slot before the merge writes it.
-    // cppcheck-suppress uninitMemberVar
-    NeighborNode() noexcept = default;
-    constexpr NeighborNode(size_t iId, size_t iLevel, double iDistance) noexcept
-        : mId(static_cast<IndexType>(iId)), mLevel(static_cast<IndexType>(iLevel)), mDistance(iDistance) {}
-    constexpr bool operator<(const NeighborNode& iOther) const noexcept { return iOther.mDistance < mDistance; }
-
-    IndexType mId;     // leaf item/position when mLevel == 0, parent node position when mLevel > 0
-    IndexType mLevel;  // 0 for a leaf item, tree level + 1 for a node
-    double mDistance;
-  };
-
-  static_assert(std::is_trivially_default_constructible<NeighborNode<NarrowIndexType>>::value &&
-                    std::is_trivially_default_constructible<NeighborNode<WideIndexType>>::value,
-                "A non trivial default constructor makes inplace_merge build its whole buffer");
-
   std::vector<uint8_t> mData;  // backing store, empty when the packed bytes are managed externally
   span<const uint8_t> mBytes;
   span<Box<ArrayType>> mBoxes;
@@ -1799,7 +1808,8 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
   // Fast path: every item qualifies, so score and sort all leaves directly without tree traversal
   if (wReturnAll) {
     for (size_t wPosition = 0UL; wPosition < wNumItems; ++wPosition) {
-      wQueue.emplace_back(getIndex<IndexType>(wPosition), 0UL, iDistanceFn(iPoint, mBoxes[wPosition]));
+      const auto wDistance = static_cast<double>(iDistanceFn(iPoint, mBoxes[wPosition]));
+      wQueue.emplace_back(getIndex<IndexType>(wPosition), 0UL, wDistance);
     }
 
     std::sort(wQueue.begin(), wQueue.end());
@@ -1855,10 +1865,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
       wQueue.erase(wQueue.begin() + static_cast<ptrdiff_t>(wBestSlot));
     }
 
-    const auto wOutOfBounds = [wBound](const NeighborNode<IndexType>& iItem) noexcept {
-      return iItem.mDistance > wBound;
-    };
-    wQueue.erase(std::remove_if(wQueue.begin(), wQueue.end(), wOutOfBounds), wQueue.end());
+    wQueue.erase(std::remove_if(wQueue.begin(), wQueue.end(), BeyondDistance { wBound }), wQueue.end());
     std::sort(wQueue.begin(), wQueue.end());
   } else {
     // Seed traversal with the root node

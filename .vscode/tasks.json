@@ -9,11 +9,25 @@
     },
     "tasks": [
         {
-            "label": "Test: C++11 SSE2",
+            "label": "Test: GCC C++11 SSE2",
             "type": "shell",
-            "command": "cmake -B /tmp/flatbush/build -DWITH_TESTS=ON -DCMAKE_CXX_STANDARD=11 -DCMAKE_CXX_COMPILER=g++ -DCMAKE_CXX_FLAGS=-msse2 && cmake --build /tmp/flatbush/build -j $(nproc) && /tmp/flatbush/build/unit_test",
+            "command": "cmake -B /tmp/flatbush/build_gcc -DWITH_TESTS=ON -DCMAKE_CXX_STANDARD=11 -DCMAKE_CXX_COMPILER=g++ -DCMAKE_CXX_FLAGS=-msse2 && cmake --build /tmp/flatbush/build_gcc -j $(nproc) && /tmp/flatbush/build_gcc/unit_test",
             "group": "test",
             "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "Test: Clang C++11 SSE2",
+            "type": "shell",
+            "command": "cmake -B /tmp/flatbush/build_clang -DWITH_TESTS=ON -DCMAKE_CXX_STANDARD=11 -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS=-msse2 && cmake --build /tmp/flatbush/build_clang -j $(nproc) && /tmp/flatbush/build_clang/unit_test",
+            "group": "test",
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "Test: MSVC C++11 SSE2 (Wine)",
+            "type": "shell",
+            "command": "export WINEPATH=\"$(printf '%s;' /opt/msvc/vc/Redist/MSVC/*/debug_nonredist/x64/Microsoft.VC*.DebugCRT /opt/msvc/kits/10/bin/*/x64/ucrt)${WINEPATH}\" && cmake -B /tmp/flatbush/build_cl -DWITH_TESTS=ON -DCMAKE_CXX_STANDARD=11 -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DCMAKE_CXX_FLAGS=\"/EHsc /arch:SSE2\" -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_CROSSCOMPILING_EMULATOR=wine && cmake --build /tmp/flatbush/build_cl -j \"$(nproc)\" && wine /tmp/flatbush/build_cl/unit_test.exe",
+            "group": "test",
+            "problemMatcher": ["$msCompile"]
         },
         {
             "label": "Benchmark: SSE2",
