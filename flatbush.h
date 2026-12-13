@@ -553,6 +553,33 @@ inline bool boxesIntersect<uint32_t>(const Box<uint32_t>& iQuery, const Box<uint
 }
 
 template <>
+inline bool boxContains<float>(const Box<float>& iQuery, const Box<float>& iBox) noexcept {
+  const auto wQuery = _mm_loadu_ps(&iQuery.mMinX);
+  const auto wBox = _mm_loadu_ps(&iBox.mMinX);
+#if FLATBUSH_USE_SIMD >= FLATBUSH_USE_SSE4
+  const auto wLo = _mm_blend_ps(wBox, wQuery, 0xC);
+  const auto wHi = _mm_blend_ps(wQuery, wBox, 0xC);
+#else
+  const auto wLo = _mm_shuffle_ps(wBox, wQuery, kShuffleBlendMinMax);
+  const auto wHi = _mm_shuffle_ps(wQuery, wBox, kShuffleBlendMinMax);
+#endif
+  return isNoneSet(_mm_cmplt_ps(wLo, wHi));
+}
+
+template <>
+inline bool boxContains<double>(const Box<double>& iQuery, const Box<double>& iBox) noexcept {
+#if FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX
+  const auto wLo = _mm256_set_m128d(_mm_loadu_pd(&iQuery.mMaxX), _mm_loadu_pd(&iBox.mMinX));
+  const auto wHi = _mm256_set_m128d(_mm_loadu_pd(&iBox.mMaxX), _mm_loadu_pd(&iQuery.mMinX));
+  return _mm256_movemask_pd(_mm256_cmp_pd(wLo, wHi, _CMP_LT_OQ)) == 0;
+#else
+  const auto wCmpMin = _mm_cmpgt_pd(_mm_loadu_pd(&iQuery.mMinX), _mm_loadu_pd(&iBox.mMinX));
+  const auto wCmpMax = _mm_cmplt_pd(_mm_loadu_pd(&iQuery.mMaxX), _mm_loadu_pd(&iBox.mMaxX));
+  return _mm_movemask_pd(_mm_or_pd(wCmpMin, wCmpMax)) == 0;
+#endif
+}
+
+template <>
 inline void updateBounds<float>(Box<float>& ioSrc, const Box<float>& iBox) noexcept {
   const auto wCur = _mm_loadu_ps(&ioSrc.mMinX);
   const auto wNew = _mm_loadu_ps(&iBox.mMinX);
