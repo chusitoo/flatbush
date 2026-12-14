@@ -1552,7 +1552,6 @@ class Flatbush {
       : mLevelBounds(std::move(iLevelBounds)),
         mBytes(iBytes),
         mBoxes(detail::bit_cast<const Box<ArrayType>*>(mBytes.data() + gHeaderByteSize), mLevelBounds.back()),
-        mIndexes(mBytes.data() + gHeaderByteSize + mBoxes.size() * sizeof(Box<ArrayType>)),
         mBounds(mBoxes[mBoxes.size() - 1UL]) {}
 
   Flatbush(std::vector<uint8_t>&& iData, std::vector<size_t>&& iLevelBounds, size_t iPad = 0UL) noexcept
@@ -1583,7 +1582,7 @@ class Flatbush {
 
   template <typename IndexType>
   inline const IndexType* indexes() const noexcept {
-    return detail::bit_cast<const IndexType*>(mIndexes);
+    return detail::bit_cast<const IndexType*>(mBytes.data() + gHeaderByteSize + mBoxes.size() * sizeof(Box<ArrayType>));
   }
 
   struct DefaultVisitor {
@@ -1620,7 +1619,6 @@ class Flatbush {
   std::vector<size_t> mLevelBounds;
   span<const uint8_t> mBytes;
   span<const Box<ArrayType>> mBoxes;
-  const uint8_t* mIndexes = nullptr;
   Box<ArrayType> mBounds;
 };
 
