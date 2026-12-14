@@ -192,6 +192,8 @@ struct Point {
   }
 };
 
+namespace detail {
+
 template <typename IndexType>
 struct SearchNode {
   constexpr SearchNode(size_t iIndex, size_t iLevel) noexcept
@@ -229,8 +231,6 @@ struct BeyondDistance {
     return iItem.mDistance > mBound;
   }
 };
-
-namespace detail {
 
 #if defined(__cpp_lib_bit_cast) && __cpp_lib_bit_cast >= 201806L
 using std::bit_cast;
@@ -770,6 +770,233 @@ FLATBUSH_NODISCARD FLATBUSH_CONSTEXPR_14 inline bool tryCalculateDataSize(size_t
   oDataSize = static_cast<size_t>(wDataSize);
   return true;
 }
+
+inline std::vector<size_t> computeLevelBounds(size_t iNumItems, size_t iNodeSize) {
+  std::vector<size_t> wLevelBounds;
+  size_t wCount = iNumItems;
+  size_t wNumNodes = iNumItems;
+  wLevelBounds.push_back(wNumNodes);
+
+  do {
+    wCount = (wCount + iNodeSize - 1UL) / iNodeSize;
+    wNumNodes += wCount;
+    wLevelBounds.push_back(wNumNodes);
+  } while (wCount > 1UL);
+
+  return wLevelBounds;
+}
+
+constexpr size_t encodeNodeIndex(size_t iPosition) noexcept {
+  return iPosition << 2U;  // for binary compatibility with JS
+}
+
+constexpr size_t decodeNodeIndex(size_t iIndex) noexcept {
+  return iIndex >> 2U;  // for binary compatibility with JS
+}
+
+FLATBUSH_NODISCARD inline bool validateLeafItems(const uint8_t* iIndexes,
+                                                 uint32_t iNumItems,
+                                                 bool iIsWideIndex) noexcept {
+  size_t wPosition = 0UL;
+
+  if (iIsWideIndex) {
+#if defined(FLATBUSH_USE_SIMD)
+    const auto wSignedNumItems = static_cast<int32_t>(iNumItems);
+#if FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX512
+    const auto wLimit = _mm512_set1_epi32(wSignedNumItems);
+    for (; wPosition + 16UL <= iNumItems; wPosition += 16UL) {
+      const auto wValues = _mm512_loadu_si512(iIndexes + wPosition * gWideIndexSize);
+      if (_mm512_cmp_epu32_mask(wValues, wLimit, _MM_CMPINT_NLT) != 0U) {
+        return false;
+      }
+    }
+#elif FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX2
+    const auto wBias = _mm256_set1_epi32(std::numeric_limits<int32_t>::min());
+    const auto wLimit = _mm256_xor_si256(_mm256_set1_epi32(wSignedNumItems), wBias);
+    for (; wPosition + 8UL <= iNumItems; wPosition += 8UL) {
+      const auto wValues = _mm256_xor_si256(_mm256_loadu_si256(
+                                                bit_cast<const __m256i*>(iIndexes + wPosition * gWideIndexSize)),
+                                            wBias);
+      if (static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_cmpgt_epi32(wLimit, wValues))) != 0xFFFFFFFFU) {
+        return false;
+      }
+    }
+#else   // FLATBUSH_USE_SIMD < FLATBUSH_USE_AVX2
+    const auto wBias = _mm_set1_epi32(std::numeric_limits<int32_t>::min());
+    const auto wLimit = _mm_xor_si128(_mm_set1_epi32(wSignedNumItems), wBias);
+    for (; wPosition + 4UL <= iNumItems; wPosition += 4UL) {
+      const auto wValues = _mm_xor_si128(_mm_loadu_si128(
+                                             bit_cast<const __m128i*>(iIndexes + wPosition * gWideIndexSize)),
+                                         wBias);
+      if (_mm_movemask_epi8(_mm_cmpgt_epi32(wLimit, wValues)) != 0xFFFF) {
+        return false;
+      }
+    }
+#endif
+#endif  // defined(FLATBUSH_USE_SIMD)
+
+    for (; wPosition < iNumItems; ++wPosition) {
+      const size_t wLeafId = readUnaligned<WideIndexType>(iIndexes + wPosition * gWideIndexSize);
+
+      if (wLeafId >= iNumItems) {
+        return false;
+      }
+    }
+  } else {
+#if defined(FLATBUSH_USE_SIMD)
+    const auto wSignedNumItems = static_cast<int16_t>(iNumItems);
+#if FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX512
+    const auto wLimit = _mm512_set1_epi16(wSignedNumItems);
+    for (; wPosition + 32UL <= iNumItems; wPosition += 32UL) {
+      const auto wValues = _mm512_loadu_si512(iIndexes + wPosition * gNarrowIndexSize);
+      if (_mm512_cmp_epu16_mask(wValues, wLimit, _MM_CMPINT_NLT) != 0U) {
+        return false;
+      }
+    }
+#elif FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX2
+    const auto wBias = _mm256_set1_epi16(std::numeric_limits<int16_t>::min());
+    const auto wLimit = _mm256_xor_si256(_mm256_set1_epi16(wSignedNumItems), wBias);
+    for (; wPosition + 16UL <= iNumItems; wPosition += 16UL) {
+      const auto wValues = _mm256_xor_si256(_mm256_loadu_si256(
+                                                bit_cast<const __m256i*>(iIndexes + wPosition * gNarrowIndexSize)),
+                                            wBias);
+      if (static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_cmpgt_epi16(wLimit, wValues))) != 0xFFFFFFFFU) {
+        return false;
+      }
+    }
+#else   // FLATBUSH_USE_SIMD < FLATBUSH_USE_AVX2
+    const auto wBias = _mm_set1_epi16(std::numeric_limits<int16_t>::min());
+    const auto wLimit = _mm_xor_si128(_mm_set1_epi16(wSignedNumItems), wBias);
+    for (; wPosition + 8UL <= iNumItems; wPosition += 8UL) {
+      const auto wValues = _mm_xor_si128(_mm_loadu_si128(
+                                             bit_cast<const __m128i*>(iIndexes + wPosition * gNarrowIndexSize)),
+                                         wBias);
+      if (_mm_movemask_epi8(_mm_cmpgt_epi16(wLimit, wValues)) != 0xFFFF) {
+        return false;
+      }
+    }
+#endif
+#endif  // defined(FLATBUSH_USE_SIMD)
+
+    for (; wPosition < iNumItems; ++wPosition) {
+      const size_t wLeafId = readUnaligned<NarrowIndexType>(iIndexes + wPosition * gNarrowIndexSize);
+
+      if (wLeafId >= iNumItems) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+FLATBUSH_NODISCARD inline bool validateInternalNodes(
+    const uint8_t* iIndexes, size_t iNumNodes, uint32_t iNumItems, uint16_t iNodeSize, bool iIsWideIndex) noexcept {
+  size_t wChildStart = 0UL;
+  size_t wChildEnd = iNumItems;
+  size_t wParentIndex = iNumItems;
+
+  // Each parent follows its child level and points to the first child in its fixed-size group.
+  while (wParentIndex < iNumNodes) {
+    auto wChildIndex = wChildStart;
+
+    if (iIsWideIndex) {
+#if defined(FLATBUSH_USE_SIMD)
+#if FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX512
+      const auto wLaneIndices = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+      const auto wOffsets = _mm512_mullo_epi32(wLaneIndices, _mm512_set1_epi32(static_cast<int32_t>(iNodeSize) * 4));
+      for (; wChildIndex + 15UL * iNodeSize < wChildEnd; wChildIndex += 16UL * iNodeSize, wParentIndex += 16UL) {
+        const auto wExpected = _mm512_add_epi32(_mm512_set1_epi32(static_cast<int32_t>(wChildIndex << 2U)), wOffsets);
+        const auto wStored = _mm512_loadu_si512(iIndexes + wParentIndex * gWideIndexSize);
+        if (_mm512_cmpneq_epi32_mask(wStored, wExpected) != 0U) {
+          return false;
+        }
+      }
+#elif FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX2
+      const auto wLaneIndices = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+      const auto wOffsets = _mm256_mullo_epi32(wLaneIndices, _mm256_set1_epi32(static_cast<int32_t>(iNodeSize) * 4));
+      for (; wChildIndex + 7UL * iNodeSize < wChildEnd; wChildIndex += 8UL * iNodeSize, wParentIndex += 8UL) {
+        const auto wExpected = _mm256_add_epi32(_mm256_set1_epi32(static_cast<int32_t>(wChildIndex << 2U)), wOffsets);
+        const auto wStored = _mm256_loadu_si256(bit_cast<const __m256i*>(iIndexes + wParentIndex * gWideIndexSize));
+        if (static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_cmpeq_epi32(wStored, wExpected))) != 0xFFFFFFFFU) {
+          return false;
+        }
+      }
+#else   // FLATBUSH_USE_SIMD < FLATBUSH_USE_AVX2
+      const auto wStride = static_cast<int32_t>(iNodeSize) * 4;
+      const auto wOffsets = _mm_setr_epi32(0, wStride, wStride * 2, wStride * 3);
+      for (; wChildIndex + 3UL * iNodeSize < wChildEnd; wChildIndex += 4UL * iNodeSize, wParentIndex += 4UL) {
+        const auto wExpected = _mm_add_epi32(_mm_set1_epi32(static_cast<int32_t>(wChildIndex << 2U)), wOffsets);
+        const auto wStored = _mm_loadu_si128(bit_cast<const __m128i*>(iIndexes + wParentIndex * gWideIndexSize));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi32(wStored, wExpected)) != 0xFFFF) {
+          return false;
+        }
+      }
+#endif
+#endif  // defined(FLATBUSH_USE_SIMD)
+
+      for (; wChildIndex < wChildEnd; wChildIndex += iNodeSize, ++wParentIndex) {
+        const auto wExpectedIndex = encodeNodeIndex(wChildIndex);
+        const size_t wStoredIndex = readUnaligned<WideIndexType>(iIndexes + wParentIndex * gWideIndexSize);
+
+        if (wStoredIndex != wExpectedIndex) {
+          return false;
+        }
+      }
+    } else {
+#if defined(FLATBUSH_USE_SIMD)
+#if FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX512
+      // clang-format off
+      const auto wLaneIndices = _mm512_set_epi16(31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16,
+                                                 15, 14, 13, 12, 11, 10,  9,  8,  7,  6,  5,  4,  3,  2,  1,  0);
+      // clang-format on
+      const auto wOffsets = _mm512_mullo_epi16(wLaneIndices, _mm512_set1_epi16(static_cast<int16_t>(iNodeSize * 4U)));
+      for (; wChildIndex + 31UL * iNodeSize < wChildEnd; wChildIndex += 32UL * iNodeSize, wParentIndex += 32UL) {
+        const auto wExpected = _mm512_add_epi16(_mm512_set1_epi16(static_cast<int16_t>(wChildIndex << 2U)), wOffsets);
+        const auto wStored = _mm512_loadu_si512(iIndexes + wParentIndex * gNarrowIndexSize);
+        if (_mm512_cmpneq_epi16_mask(wStored, wExpected) != 0U) {
+          return false;
+        }
+      }
+#elif FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX2
+      const auto wLaneIndices = _mm256_setr_epi16(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+      const auto wOffsets = _mm256_mullo_epi16(wLaneIndices, _mm256_set1_epi16(static_cast<int16_t>(iNodeSize * 4U)));
+      for (; wChildIndex + 15UL * iNodeSize < wChildEnd; wChildIndex += 16UL * iNodeSize, wParentIndex += 16UL) {
+        const auto wExpected = _mm256_add_epi16(_mm256_set1_epi16(static_cast<int16_t>(wChildIndex << 2U)), wOffsets);
+        const auto wStored = _mm256_loadu_si256(bit_cast<const __m256i*>(iIndexes + wParentIndex * gNarrowIndexSize));
+        if (static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_cmpeq_epi16(wStored, wExpected))) != 0xFFFFFFFFU) {
+          return false;
+        }
+      }
+#else   // FLATBUSH_USE_SIMD < FLATBUSH_USE_AVX2
+      const auto wLaneIndices = _mm_setr_epi16(0, 1, 2, 3, 4, 5, 6, 7);
+      const auto wOffsets = _mm_mullo_epi16(wLaneIndices, _mm_set1_epi16(static_cast<int16_t>(iNodeSize * 4U)));
+      for (; wChildIndex + 7UL * iNodeSize < wChildEnd; wChildIndex += 8UL * iNodeSize, wParentIndex += 8UL) {
+        const auto wExpected = _mm_add_epi16(_mm_set1_epi16(static_cast<int16_t>(wChildIndex << 2U)), wOffsets);
+        const auto wStored = _mm_loadu_si128(bit_cast<const __m128i*>(iIndexes + wParentIndex * gNarrowIndexSize));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi16(wStored, wExpected)) != 0xFFFF) {
+          return false;
+        }
+      }
+#endif
+#endif  // defined(FLATBUSH_USE_SIMD)
+
+      for (; wChildIndex < wChildEnd; wChildIndex += iNodeSize, ++wParentIndex) {
+        const auto wExpectedIndex = encodeNodeIndex(wChildIndex);
+        const size_t wStoredIndex = readUnaligned<NarrowIndexType>(iIndexes + wParentIndex * gNarrowIndexSize);
+
+        if (wStoredIndex != wExpectedIndex) {
+          return false;
+        }
+      }
+    }
+
+    wChildStart = wChildEnd;
+    wChildEnd = wParentIndex;
+  }
+
+  return true;
+}
 }  // namespace detail
 
 template <class ArrayType>
@@ -819,14 +1046,35 @@ class FlatbushBuilder {
     mData.resize(mPad + gHeaderByteSize, 0U);
   }
 
-  static void validate(const uint8_t* iData, size_t iSize);
   template <typename IndexType>
-  FLATBUSH_NODISCARD static bool validateLeafItems(const uint8_t* iIndexes, uint32_t iNumItems) noexcept;
+  static void pack(span<Box<ArrayType>> iBoxes,
+                   IndexType* iIndexes,
+                   const std::vector<size_t>& iLevelBounds,
+                   size_t iNodeSize);
   template <typename IndexType>
-  FLATBUSH_NODISCARD static bool validateInternalNodes(const uint8_t* iIndexes,
-                                                       size_t iNumNodes,
-                                                       uint32_t iNumItems,
-                                                       uint16_t iNodeSize) noexcept;
+  static void sort(detail::HilbertValueType* iValues,
+                   Box<ArrayType>* iBoxes,
+                   IndexType* iIndexes,
+                   size_t iLeft,
+                   size_t iRight,
+                   uint32_t iShift,
+                   size_t iNodeSize) noexcept;
+  template <uint32_t DigitBits, typename IndexType>
+  static void radixSort(detail::HilbertValueType* iValues,
+                        Box<ArrayType>* iBoxes,
+                        IndexType* iIndexes,
+                        size_t iLeft,
+                        size_t iRight,
+                        uint32_t iShift,
+                        size_t iNodeSize) noexcept;
+  template <size_t MaxCount, typename IndexType>
+  static void rankSort(const detail::HilbertValueType* iValues,
+                       Box<ArrayType>* iBoxes,
+                       IndexType* iIndexes,
+                       size_t iLeft,
+                       size_t iRight) noexcept;
+
+  FLATBUSH_NODISCARD static std::vector<size_t> validate(const uint8_t* iData, size_t iSize);
   uint16_t mNodeSize;
   std::vector<uint8_t> mData;
   size_t mPad = 0UL;  // bytes ahead of the header, which keep the boxes on a cache line
@@ -889,22 +1137,28 @@ Flatbush<ArrayType> FlatbushBuilder<ArrayType>::finish() {
   *detail::bit_cast<uint16_t*>(&mData[wPad + 2]) = mNodeSize;
   *detail::bit_cast<uint32_t*>(&mData[wPad + 4]) = static_cast<uint32_t>(wNumItems);
 
-  Flatbush<ArrayType> wIndex(std::move(mData), wPad, !Flatbush<ArrayType>::kIsPacked);
+  auto wData = std::move(mData);
   mData = std::vector<uint8_t> {};
   mPad = 0UL;
 
-  if (wIndex.mIsWideIndex) {
-    wIndex.template pack<WideIndexType>();
+  auto wLevelBounds = detail::computeLevelBounds(wNumItems, mNodeSize);
+  const auto wNumNodes = wLevelBounds.back();
+  auto* const wBase = wData.data() + wPad;
+  const auto wBoxes = span<Box<ArrayType>> { detail::bit_cast<Box<ArrayType>*>(wBase + gHeaderByteSize), wNumNodes };
+  auto* const wIndexes = wBase + gHeaderByteSize + wNumNodes * kBoxByteSize;
+
+  if (wNumNodes > gMaxNumNodes) {
+    pack(wBoxes, detail::bit_cast<WideIndexType*>(wIndexes), wLevelBounds, mNodeSize);
   } else {
-    wIndex.template pack<NarrowIndexType>();
+    pack(wBoxes, detail::bit_cast<NarrowIndexType*>(wIndexes), wLevelBounds, mNodeSize);
   }
 
-  return wIndex;
+  return Flatbush<ArrayType>(std::move(wData), std::move(wLevelBounds), wPad);
 }
 
 template <typename ArrayType>
 Flatbush<ArrayType> FlatbushBuilder<ArrayType>::from(const uint8_t* iData, size_t iSize) {
-  validate(iData, iSize);
+  auto wLevelBounds = validate(iData, iSize);
 
   // Copy behind a pad so the boxes start on a cache line, as in a freshly built index.
   std::vector<uint8_t> wData;
@@ -914,14 +1168,13 @@ Flatbush<ArrayType> FlatbushBuilder<ArrayType>::from(const uint8_t* iData, size_
   // cppcheck-suppress nullPointerArithmetic
   wData.insert(wData.end(), iData, iData + iSize);
 
-  return Flatbush<ArrayType>(std::move(wData), wPad);
+  return Flatbush<ArrayType>(std::move(wData), std::move(wLevelBounds), wPad);
 }
 
 template <typename ArrayType>
 Flatbush<ArrayType> FlatbushBuilder<ArrayType>::from(std::vector<uint8_t>&& iData) {
-  validate(iData.data(), iData.size());
-
-  return Flatbush<ArrayType>(std::move(iData));
+  auto wLevelBounds = validate(iData.data(), iData.size());
+  return Flatbush<ArrayType>(std::move(iData), std::move(wLevelBounds));
 }
 
 template <typename ArrayType>
@@ -934,13 +1187,223 @@ Flatbush<ArrayType> FlatbushBuilder<ArrayType>::fromView(span<const uint8_t> iBy
     throw std::invalid_argument("Data buffer must be aligned to " + std::to_string(kAlignment) + " bytes.");
   }
 
-  validate(iBytes.data(), iBytes.size());
-
-  return Flatbush<ArrayType>(iBytes);
+  auto wLevelBounds = validate(iBytes.data(), iBytes.size());
+  return Flatbush<ArrayType>(iBytes, std::move(wLevelBounds));
 }
 
 template <typename ArrayType>
-void FlatbushBuilder<ArrayType>::validate(const uint8_t* iData, size_t iSize) {
+template <typename IndexType>
+void FlatbushBuilder<ArrayType>::pack(span<Box<ArrayType>> iBoxes,
+                                      IndexType* iIndexes,
+                                      const std::vector<size_t>& iLevelBounds,
+                                      size_t iNodeSize) {
+  const auto wNumItems = static_cast<IndexType>(iLevelBounds.front());
+  auto* const wBoxes = &iBoxes[0];
+  auto wBounds = Box<ArrayType> { std::numeric_limits<ArrayType>::max(),
+                                  std::numeric_limits<ArrayType>::max(),
+                                  std::numeric_limits<ArrayType>::lowest(),
+                                  std::numeric_limits<ArrayType>::lowest() };
+
+  for (IndexType wPosition = 0U; wPosition < wNumItems; ++wPosition) {
+    iIndexes[wPosition] = wPosition;
+    detail::updateBounds(wBounds, wBoxes[wPosition]);
+  }
+
+  if (wNumItems <= iNodeSize) {
+    iIndexes[wNumItems] = 0U;
+    wBoxes[wNumItems] = wBounds;
+    return;
+  }
+
+  // map item centers into Hilbert coordinate space and calculate Hilbert values
+  auto wHilbertValues = detail::computeHilbertValues(wNumItems, wBounds, iBoxes);
+
+  // sort items by their Hilbert value (for packing later)
+  if (!std::is_sorted(wHilbertValues.begin(), wHilbertValues.end())) {
+    sort(wHilbertValues.data(),
+         wBoxes,
+         iIndexes,
+         0UL,
+         wNumItems - 1UL,
+         std::numeric_limits<detail::HilbertValueType>::digits,
+         iNodeSize);
+  }
+
+  for (size_t wIdx = 0UL, wPosition = 0UL, wParentPosition = wNumItems; wIdx < iLevelBounds.size() - 1UL; ++wIdx) {
+    const auto wEnd = iLevelBounds[wIdx];
+
+    // generate a parent node for each block of consecutive <nodeSize> nodes
+    while (wPosition < wEnd) {
+      const auto wNodeIndex = static_cast<IndexType>(detail::encodeNodeIndex(wPosition));
+      auto wNodeBox = wBoxes[wPosition++];
+
+      // calculate bbox for the new node
+      for (size_t wCount = 1UL; wCount < iNodeSize && wPosition < wEnd; ++wCount, ++wPosition) {
+        detail::updateBounds(wNodeBox, wBoxes[wPosition]);
+      }
+
+      // add the new node to the tree data
+      iIndexes[wParentPosition] = wNodeIndex;
+      wBoxes[wParentPosition++] = wNodeBox;
+    }
+  }
+}
+
+// In-place MSD radix dispatch: stops once a range fits inside one node, uses a vectorizable
+// rank-count sort for tiny ranges, 4-bit radix (256 B stack) for small buckets, and 8-bit radix
+// for large buckets.
+template <typename ArrayType>
+template <typename IndexType>
+void FlatbushBuilder<ArrayType>::sort(detail::HilbertValueType* iValues,
+                                      Box<ArrayType>* iBoxes,
+                                      IndexType* iIndexes,
+                                      size_t iLeft,
+                                      size_t iRight,
+                                      uint32_t iShift,
+                                      size_t iNodeSize) noexcept {
+  static constexpr size_t kRankCutoff = 24UL;
+  static constexpr size_t kFourBitCutoff = 256UL;
+  static_assert(std::numeric_limits<detail::HilbertValueType>::digits % 8 == 0,
+                "Hilbert key width must be a multiple of the 8-bit radix pass");
+
+  // Membership is settled once a range lies inside one node; order within a node cannot change its box
+  const auto wNodeSize = static_cast<uint32_t>(iNodeSize);
+  if (static_cast<uint32_t>(iLeft) / wNodeSize >= static_cast<uint32_t>(iRight) / wNodeSize) {
+    return;
+  }
+
+  const auto wCount = iRight - iLeft + 1UL;
+  if (wCount <= kRankCutoff) {
+    rankSort<kRankCutoff>(iValues, iBoxes, iIndexes, iLeft, iRight);
+  } else if (wCount <= kFourBitCutoff) {
+    radixSort<4U>(iValues, iBoxes, iIndexes, iLeft, iRight, iShift, iNodeSize);
+  } else {
+    radixSort<8U>(iValues, iBoxes, iIndexes, iLeft, iRight, iShift, iNodeSize);
+  }
+}
+
+// In-place MSD radix pass that permutes values, boxes, and indexes by rotating each cycle through
+// locals (one read + one write per moved element, zero heap allocation).
+template <typename ArrayType>
+template <uint32_t DigitBits, typename IndexType>
+void FlatbushBuilder<ArrayType>::radixSort(detail::HilbertValueType* iValues,
+                                           Box<ArrayType>* iBoxes,
+                                           IndexType* iIndexes,
+                                           size_t iLeft,
+                                           size_t iRight,
+                                           uint32_t iShift,
+                                           size_t iNodeSize) noexcept {
+  static constexpr auto kDigits = 1UL << DigitBits;
+  static constexpr auto kDigitMask = static_cast<detail::HilbertValueType>(kDigits - 1UL);
+  const auto wCount = iRight - iLeft + 1UL;
+
+  while (iShift >= DigitBits) {
+    iShift -= DigitBits;
+    // Positions are bounded by the uint32_t item count, so counts and cursors need no more width
+    std::array<uint32_t, kDigits> wBucketEnd {};
+
+    for (auto wIdx = iLeft; wIdx <= iRight; ++wIdx) {
+      ++wBucketEnd[(iValues[wIdx] >> iShift) & kDigitMask];
+    }
+
+    // All keys share this digit: skip permutation and advance straight to the next digit
+    if (wBucketEnd[(iValues[iLeft] >> iShift) & kDigitMask] == wCount) {
+      continue;
+    }
+
+    std::array<uint32_t, kDigits> wCursor;
+    auto wRunning = static_cast<uint32_t>(iLeft);
+
+    for (size_t wDigit = 0UL; wDigit < kDigits; ++wDigit) {
+      wCursor[wDigit] = wRunning;
+      wRunning += wBucketEnd[wDigit];
+      wBucketEnd[wDigit] = wRunning;
+    }
+
+    // Settling every bucket before the last leaves the last bucket holding only its own elements
+    for (size_t wDigit = 0UL; wDigit + 1UL < kDigits; ++wDigit) {
+      while (wCursor[wDigit] < wBucketEnd[wDigit]) {
+        const auto wSource = static_cast<size_t>(wCursor[wDigit]);
+        auto wKey = iValues[wSource];
+        auto wTarget = (wKey >> iShift) & kDigitMask;
+
+        if (wTarget != wDigit) {
+          auto wBox = iBoxes[wSource];
+          auto wIndex = iIndexes[wSource];
+
+          do {
+            const auto wDest = static_cast<size_t>(wCursor[wTarget]++);
+            std::swap(wKey, iValues[wDest]);
+            std::swap(wBox, iBoxes[wDest]);
+            std::swap(wIndex, iIndexes[wDest]);
+            wTarget = (wKey >> iShift) & kDigitMask;
+          } while (wTarget != wDigit);
+
+          iValues[wSource] = wKey;
+          iBoxes[wSource] = wBox;
+          iIndexes[wSource] = wIndex;
+        }
+
+        ++wCursor[wDigit];
+      }
+    }
+
+    if (iShift == 0U) {
+      return;
+    }
+
+    auto wStart = static_cast<uint32_t>(iLeft);
+
+    for (size_t wDigit = 0UL; wDigit < kDigits; ++wDigit) {
+      if (wBucketEnd[wDigit] > wStart + 1U) {
+        sort(iValues, iBoxes, iIndexes, wStart, wBucketEnd[wDigit] - 1U, iShift, iNodeSize);
+      }
+
+      wStart = wBucketEnd[wDigit];
+    }
+
+    return;
+  }
+}
+
+// Sorts a small slice by counting each key's rank so the comparisons stay branchless and vectorize.
+// Boxes and indexes are scattered into stack scratch and copied back; Hilbert values are not read again.
+template <typename ArrayType>
+template <size_t MaxCount, typename IndexType>
+void FlatbushBuilder<ArrayType>::rankSort(const detail::HilbertValueType* iValues,
+                                          Box<ArrayType>* iBoxes,
+                                          IndexType* iIndexes,
+                                          size_t iLeft,
+                                          size_t iRight) noexcept {
+  const auto wCount = iRight - iLeft + 1UL;
+  const auto* const wValues = iValues + iLeft;
+  auto* const wBoxes = iBoxes + iLeft;
+  auto* const wIndexes = iIndexes + iLeft;
+  std::array<Box<ArrayType>, MaxCount> wSortedBoxes;
+  std::array<IndexType, MaxCount> wSortedIndexes;
+
+  for (size_t wIdx = 0UL; wIdx < wCount; ++wIdx) {
+    const auto wValue = wValues[wIdx];
+    uint32_t wRank = 0U;
+
+    for (size_t wOther = 0UL; wOther < wIdx; ++wOther) {
+      wRank += static_cast<uint32_t>(wValues[wOther] <= wValue);
+    }
+
+    for (size_t wOther = wIdx + 1UL; wOther < wCount; ++wOther) {
+      wRank += static_cast<uint32_t>(wValues[wOther] < wValue);
+    }
+
+    wSortedBoxes[wRank] = wBoxes[wIdx];
+    wSortedIndexes[wRank] = wIndexes[wIdx];
+  }
+
+  std::memcpy(wBoxes, wSortedBoxes.data(), wCount * sizeof(Box<ArrayType>));
+  std::memcpy(wIndexes, wSortedIndexes.data(), wCount * sizeof(IndexType));
+}
+
+template <typename ArrayType>
+std::vector<size_t> FlatbushBuilder<ArrayType>::validate(const uint8_t* iData, size_t iSize) {
   static constexpr auto kNarrowNodeByteSize = kBoxByteSize + gNarrowIndexSize;
   static constexpr auto kWideNodeByteSize = kBoxByteSize + gWideIndexSize;
 
@@ -1002,210 +1465,15 @@ void FlatbushBuilder<ArrayType>::validate(const uint8_t* iData, size_t iSize) {
   const auto wNumNodes = wPayloadSize / (wIsWideIndex ? kWideNodeByteSize : kNarrowNodeByteSize);
   const auto wIndexes = iData + gHeaderByteSize + wNumNodes * kBoxByteSize;
 
-  if (wIsWideIndex ? !validateLeafItems<WideIndexType>(wIndexes, wNumItems)
-                   : !validateLeafItems<NarrowIndexType>(wIndexes, wNumItems)) {
+  if (!detail::validateLeafItems(wIndexes, wNumItems, wIsWideIndex)) {
     throw std::invalid_argument("Data contains an invalid leaf item index.");
   }
 
-  if (wIsWideIndex ? !validateInternalNodes<WideIndexType>(wIndexes, wNumNodes, wNumItems, wNodeSize)
-                   : !validateInternalNodes<NarrowIndexType>(wIndexes, wNumNodes, wNumItems, wNodeSize)) {
+  if (!detail::validateInternalNodes(wIndexes, wNumNodes, wNumItems, wNodeSize, wIsWideIndex)) {
     throw std::invalid_argument("Data contains an invalid internal node index.");
   }
-}
 
-template <typename ArrayType>
-template <typename IndexType>
-bool FlatbushBuilder<ArrayType>::validateLeafItems(const uint8_t* iIndexes, uint32_t iNumItems) noexcept {
-  size_t wPosition = 0UL;
-
-#if defined(FLATBUSH_USE_SIMD)
-  static constexpr auto kIsWideIndex = std::is_same<IndexType, WideIndexType>::value;
-
-  if (kIsWideIndex) {
-    const auto wSignedNumItems = static_cast<int32_t>(iNumItems);
-#if FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX512
-    const auto wLimit = _mm512_set1_epi32(wSignedNumItems);
-    for (; wPosition + 16UL <= iNumItems; wPosition += 16UL) {
-      const auto wValues = _mm512_loadu_si512(iIndexes + wPosition * gWideIndexSize);
-      if (_mm512_cmp_epu32_mask(wValues, wLimit, _MM_CMPINT_NLT) != 0U) {
-        return false;
-      }
-    }
-#elif FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX2
-    const auto wBias = _mm256_set1_epi32(std::numeric_limits<int32_t>::min());
-    const auto wLimit = _mm256_xor_si256(_mm256_set1_epi32(wSignedNumItems), wBias);
-    for (; wPosition + 8UL <= iNumItems; wPosition += 8UL) {
-      const auto wValues = _mm256_xor_si256(_mm256_loadu_si256(detail::bit_cast<const __m256i*>(
-                                                iIndexes + wPosition * gWideIndexSize)),
-                                            wBias);
-      if (static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_cmpgt_epi32(wLimit, wValues))) != 0xFFFFFFFFU) {
-        return false;
-      }
-    }
-#else  // FLATBUSH_USE_SIMD < FLATBUSH_USE_AVX2
-    const auto wBias = _mm_set1_epi32(std::numeric_limits<int32_t>::min());
-    const auto wLimit = _mm_xor_si128(_mm_set1_epi32(wSignedNumItems), wBias);
-    for (; wPosition + 4UL <= iNumItems; wPosition += 4UL) {
-      const auto wValues = _mm_xor_si128(_mm_loadu_si128(
-                                             detail::bit_cast<const __m128i*>(iIndexes + wPosition * gWideIndexSize)),
-                                         wBias);
-      if (_mm_movemask_epi8(_mm_cmpgt_epi32(wLimit, wValues)) != 0xFFFF) {
-        return false;
-      }
-    }
-#endif
-  } else {
-    const auto wSignedNumItems = static_cast<int16_t>(iNumItems);
-#if FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX512
-    const auto wLimit = _mm512_set1_epi16(wSignedNumItems);
-    for (; wPosition + 32UL <= iNumItems; wPosition += 32UL) {
-      const auto wValues = _mm512_loadu_si512(iIndexes + wPosition * gNarrowIndexSize);
-      if (_mm512_cmp_epu16_mask(wValues, wLimit, _MM_CMPINT_NLT) != 0U) {
-        return false;
-      }
-    }
-#elif FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX2
-    const auto wBias = _mm256_set1_epi16(std::numeric_limits<int16_t>::min());
-    const auto wLimit = _mm256_xor_si256(_mm256_set1_epi16(wSignedNumItems), wBias);
-    for (; wPosition + 16UL <= iNumItems; wPosition += 16UL) {
-      const auto wValues = _mm256_xor_si256(_mm256_loadu_si256(detail::bit_cast<const __m256i*>(
-                                                iIndexes + wPosition * gNarrowIndexSize)),
-                                            wBias);
-      if (static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_cmpgt_epi16(wLimit, wValues))) != 0xFFFFFFFFU) {
-        return false;
-      }
-    }
-#else  // FLATBUSH_USE_SIMD < FLATBUSH_USE_AVX2
-    const auto wBias = _mm_set1_epi16(std::numeric_limits<int16_t>::min());
-    const auto wLimit = _mm_xor_si128(_mm_set1_epi16(wSignedNumItems), wBias);
-    for (; wPosition + 8UL <= iNumItems; wPosition += 8UL) {
-      const auto wValues = _mm_xor_si128(_mm_loadu_si128(
-                                             detail::bit_cast<const __m128i*>(iIndexes + wPosition * gNarrowIndexSize)),
-                                         wBias);
-      if (_mm_movemask_epi8(_mm_cmpgt_epi16(wLimit, wValues)) != 0xFFFF) {
-        return false;
-      }
-    }
-#endif
-  }
-#endif  // defined(FLATBUSH_USE_SIMD)
-
-  for (; wPosition < iNumItems; ++wPosition) {
-    const size_t wLeafId = detail::readUnaligned<IndexType>(iIndexes + wPosition * sizeof(IndexType));
-
-    if (wLeafId >= iNumItems) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
-template <typename ArrayType>
-template <typename IndexType>
-bool FlatbushBuilder<ArrayType>::validateInternalNodes(const uint8_t* iIndexes,
-                                                       size_t iNumNodes,
-                                                       uint32_t iNumItems,
-                                                       uint16_t iNodeSize) noexcept {
-  size_t wChildStart = 0UL;
-  size_t wChildEnd = iNumItems;
-  size_t wParentIndex = iNumItems;
-
-  // Each parent follows its child level and points to the first child in its fixed-size group.
-  while (wParentIndex < iNumNodes) {
-    auto wChildIndex = wChildStart;
-
-#if defined(FLATBUSH_USE_SIMD)
-    static constexpr auto kIsWideIndex = std::is_same<IndexType, WideIndexType>::value;
-
-    if (kIsWideIndex) {
-#if FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX512
-      const auto wLaneIndices = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
-      const auto wOffsets = _mm512_mullo_epi32(wLaneIndices, _mm512_set1_epi32(static_cast<int32_t>(iNodeSize) * 4));
-      for (; wChildIndex + 15UL * iNodeSize < wChildEnd; wChildIndex += 16UL * iNodeSize, wParentIndex += 16UL) {
-        const auto wExpected = _mm512_add_epi32(_mm512_set1_epi32(static_cast<int32_t>(wChildIndex << 2U)), wOffsets);
-        const auto wStored = _mm512_loadu_si512(iIndexes + wParentIndex * gWideIndexSize);
-        if (_mm512_cmpneq_epi32_mask(wStored, wExpected) != 0U) {
-          return false;
-        }
-      }
-#elif FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX2
-      const auto wLaneIndices = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
-      const auto wOffsets = _mm256_mullo_epi32(wLaneIndices, _mm256_set1_epi32(static_cast<int32_t>(iNodeSize) * 4));
-      for (; wChildIndex + 7UL * iNodeSize < wChildEnd; wChildIndex += 8UL * iNodeSize, wParentIndex += 8UL) {
-        const auto wExpected = _mm256_add_epi32(_mm256_set1_epi32(static_cast<int32_t>(wChildIndex << 2U)), wOffsets);
-        const auto wStored = _mm256_loadu_si256(
-            detail::bit_cast<const __m256i*>(iIndexes + wParentIndex * gWideIndexSize));
-        if (static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_cmpeq_epi32(wStored, wExpected))) != 0xFFFFFFFFU) {
-          return false;
-        }
-      }
-#else  // FLATBUSH_USE_SIMD < FLATBUSH_USE_AVX2
-      const auto wStride = static_cast<int32_t>(iNodeSize) * 4;
-      const auto wOffsets = _mm_setr_epi32(0, wStride, wStride * 2, wStride * 3);
-      for (; wChildIndex + 3UL * iNodeSize < wChildEnd; wChildIndex += 4UL * iNodeSize, wParentIndex += 4UL) {
-        const auto wExpected = _mm_add_epi32(_mm_set1_epi32(static_cast<int32_t>(wChildIndex << 2U)), wOffsets);
-        const auto wStored = _mm_loadu_si128(
-            detail::bit_cast<const __m128i*>(iIndexes + wParentIndex * gWideIndexSize));
-        if (_mm_movemask_epi8(_mm_cmpeq_epi32(wStored, wExpected)) != 0xFFFF) {
-          return false;
-        }
-      }
-#endif
-    } else {
-#if FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX512
-      // clang-format off
-      const auto wLaneIndices = _mm512_set_epi16(31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16,
-                                                 15, 14, 13, 12, 11, 10,  9,  8,  7,  6,  5,  4,  3,  2,  1,  0);
-      // clang-format on
-      const auto wOffsets = _mm512_mullo_epi16(wLaneIndices, _mm512_set1_epi16(static_cast<int16_t>(iNodeSize * 4U)));
-      for (; wChildIndex + 31UL * iNodeSize < wChildEnd; wChildIndex += 32UL * iNodeSize, wParentIndex += 32UL) {
-        const auto wExpected = _mm512_add_epi16(_mm512_set1_epi16(static_cast<int16_t>(wChildIndex << 2U)), wOffsets);
-        const auto wStored = _mm512_loadu_si512(iIndexes + wParentIndex * gNarrowIndexSize);
-        if (_mm512_cmpneq_epi16_mask(wStored, wExpected) != 0U) {
-          return false;
-        }
-      }
-#elif FLATBUSH_USE_SIMD >= FLATBUSH_USE_AVX2
-      const auto wLaneIndices = _mm256_setr_epi16(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
-      const auto wOffsets = _mm256_mullo_epi16(wLaneIndices, _mm256_set1_epi16(static_cast<int16_t>(iNodeSize * 4U)));
-      for (; wChildIndex + 15UL * iNodeSize < wChildEnd; wChildIndex += 16UL * iNodeSize, wParentIndex += 16UL) {
-        const auto wExpected = _mm256_add_epi16(_mm256_set1_epi16(static_cast<int16_t>(wChildIndex << 2U)), wOffsets);
-        const auto wStored = _mm256_loadu_si256(
-            detail::bit_cast<const __m256i*>(iIndexes + wParentIndex * gNarrowIndexSize));
-        if (static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_cmpeq_epi16(wStored, wExpected))) != 0xFFFFFFFFU) {
-          return false;
-        }
-      }
-#else  // FLATBUSH_USE_SIMD < FLATBUSH_USE_AVX2
-      const auto wLaneIndices = _mm_setr_epi16(0, 1, 2, 3, 4, 5, 6, 7);
-      const auto wOffsets = _mm_mullo_epi16(wLaneIndices, _mm_set1_epi16(static_cast<int16_t>(iNodeSize * 4U)));
-      for (; wChildIndex + 7UL * iNodeSize < wChildEnd; wChildIndex += 8UL * iNodeSize, wParentIndex += 8UL) {
-        const auto wExpected = _mm_add_epi16(_mm_set1_epi16(static_cast<int16_t>(wChildIndex << 2U)), wOffsets);
-        const auto wStored = _mm_loadu_si128(
-            detail::bit_cast<const __m128i*>(iIndexes + wParentIndex * gNarrowIndexSize));
-        if (_mm_movemask_epi8(_mm_cmpeq_epi16(wStored, wExpected)) != 0xFFFF) {
-          return false;
-        }
-      }
-#endif
-    }
-#endif  // defined(FLATBUSH_USE_SIMD)
-
-    for (; wChildIndex < wChildEnd; wChildIndex += iNodeSize, ++wParentIndex) {
-      const size_t wExpectedIndex = wChildIndex << 2U;
-      const size_t wStoredIndex = detail::readUnaligned<IndexType>(iIndexes + wParentIndex * sizeof(IndexType));
-
-      if (wStoredIndex != wExpectedIndex) {
-        return false;
-      }
-    }
-
-    wChildStart = wChildEnd;
-    wChildEnd = wParentIndex;
-  }
-
-  return true;
+  return detail::computeLevelBounds(wNumItems, wNodeSize);
 }
 
 template <typename ArrayType>
@@ -1276,9 +1544,17 @@ class Flatbush {
   friend class FlatbushBuilder<ArrayType>;
 
  private:
-  static constexpr ArrayType kMaxValue = std::numeric_limits<ArrayType>::max();
-  static constexpr ArrayType kMinValue = std::numeric_limits<ArrayType>::lowest();
-  static constexpr auto kIsPacked = true;
+  Flatbush(span<const uint8_t> iBytes, std::vector<size_t>&& iLevelBounds) noexcept
+      : mLevelBounds(std::move(iLevelBounds)),
+        mBytes(iBytes),
+        mBoxes(detail::bit_cast<const Box<ArrayType>*>(mBytes.data() + gHeaderByteSize), mLevelBounds.back()),
+        mIndexes(mBytes.data() + gHeaderByteSize + mBoxes.size() * sizeof(Box<ArrayType>)),
+        mBounds(mBoxes[mBoxes.size() - 1UL]) {}
+
+  Flatbush(std::vector<uint8_t>&& iData, std::vector<size_t>&& iLevelBounds, size_t iPad = 0UL) noexcept
+      : Flatbush(span<const uint8_t> { iData.data() + iPad, iData.size() - iPad }, std::move(iLevelBounds)) {
+    mData.swap(iData);
+  }
 
   inline bool canDoSearch(const Box<ArrayType>& iBounds) const noexcept {
     const auto wIsNanBounds = detail::isNan(iBounds.mMinX) || detail::isNan(iBounds.mMinY) ||
@@ -1301,38 +1577,9 @@ class Flatbush {
            wDistance <= iThreshold;
   }
 
-  explicit Flatbush(std::vector<uint8_t>&& iData, size_t iOffset = 0UL, bool iIsPacked = kIsPacked);
-  explicit Flatbush(span<const uint8_t> iBytes);
-
-  template <typename IndexType>
-  void pack();
-  void init(bool iIsPacked);
-  template <typename IndexType>
-  void sort(detail::HilbertValueType* iValues, size_t iLeft, size_t iRight, uint32_t iShift, size_t iNodeSize) noexcept;
-  template <typename IndexType, uint32_t DigitBits>
-  void radixSort(
-      detail::HilbertValueType* iValues, size_t iLeft, size_t iRight, uint32_t iShift, size_t iNodeSize) noexcept;
-  template <typename IndexType, size_t MaxCount>
-  void rankSort(const detail::HilbertValueType* iValues, size_t iLeft, size_t iRight) noexcept;
-
   template <typename IndexType>
   inline const IndexType* indexes() const noexcept {
     return detail::bit_cast<const IndexType*>(mIndexes);
-  }
-
-  template <typename IndexType>
-  inline IndexType* indexes() noexcept {
-    return detail::bit_cast<IndexType*>(mIndexes);
-  }
-
-  template <typename IndexType>
-  static constexpr IndexType encodeNodeIndex(size_t iPosition) noexcept {
-    return static_cast<IndexType>(iPosition << 2U);  // for binary compatibility with JS
-  }
-
-  template <typename IndexType>
-  static constexpr size_t decodeNodeIndex(IndexType iIndex) noexcept {
-    return static_cast<size_t>(iIndex) >> 2U;  // for binary compatibility with JS
   }
 
   struct DefaultVisitor {
@@ -1366,252 +1613,12 @@ class Flatbush {
                      Visitor& iVisitorFn) const;
 
   std::vector<uint8_t> mData;  // backing store, empty when the packed bytes are managed externally
-  span<const uint8_t> mBytes;
-  span<Box<ArrayType>> mBoxes;
-  uint8_t* mIndexes = nullptr;
-  // pick appropriate index view
-  bool mIsWideIndex = false;
-  // box stuff
   std::vector<size_t> mLevelBounds;
+  span<const uint8_t> mBytes;
+  span<const Box<ArrayType>> mBoxes;
+  const uint8_t* mIndexes = nullptr;
   Box<ArrayType> mBounds;
 };
-
-template <typename ArrayType>
-Flatbush<ArrayType>::Flatbush(std::vector<uint8_t>&& iData, size_t iOffset, bool iIsPacked)
-    : mData(std::move(iData)), mBytes(mData.data() + iOffset, mData.size() - iOffset) {
-  init(iIsPacked);
-}
-
-template <typename ArrayType>
-Flatbush<ArrayType>::Flatbush(span<const uint8_t> iBytes) : mBytes(iBytes) {
-  init(kIsPacked);
-}
-
-template <typename ArrayType>
-void Flatbush<ArrayType>::init(bool iIsPacked) {
-  // Const is shed only to bind the typed views; externally managed bytes are never written to
-  const auto wBase = const_cast<uint8_t*>(mBytes.data());
-  const auto wNumItems = numItems();
-  const auto wNodeSize = nodeSize();
-
-  mBounds = { kMaxValue, kMaxValue, kMinValue, kMinValue };
-
-  // Calculate the total number of nodes in the R-tree to allocate space for
-  // and the index of each tree level (used in search later)
-  size_t wCount = wNumItems;
-  size_t wNumNodes = wNumItems;
-  mLevelBounds.push_back(wNumNodes);
-
-  do {
-    wCount = (wCount + wNodeSize - 1UL) / wNodeSize;
-    wNumNodes += wCount;
-    mLevelBounds.push_back(wNumNodes);
-  } while (wCount > 1UL);
-
-  mIsWideIndex = wNumNodes > gMaxNumNodes;
-
-  const size_t wNodesByteSize = wNumNodes * sizeof(Box<ArrayType>);
-  mBoxes = { detail::bit_cast<Box<ArrayType>*>(wBase + gHeaderByteSize), wNumNodes };
-  mIndexes = wBase + gHeaderByteSize + wNodesByteSize;
-
-  // Already-packed bytes already carry the root bounds in the final box
-  if (iIsPacked && wNumNodes > 0UL) {
-    mBounds = mBoxes[wNumNodes - 1UL];
-  }
-}
-
-template <typename ArrayType>
-template <typename IndexType>
-void Flatbush<ArrayType>::pack() {
-  const auto wNumItems = static_cast<IndexType>(numItems());
-  auto* const wBoxes = &mBoxes[0];
-  auto* const wIndexes = indexes<IndexType>();
-  auto wBounds = mBounds;
-
-  for (IndexType wPosition = 0U; wPosition < wNumItems; ++wPosition) {
-    wIndexes[wPosition] = wPosition;
-    detail::updateBounds(wBounds, wBoxes[wPosition]);
-  }
-  mBounds = wBounds;
-
-  const auto wNodeSize = nodeSize();
-
-  if (wNumItems <= wNodeSize) {
-    wIndexes[wNumItems] = 0U;
-    wBoxes[wNumItems] = wBounds;
-    return;
-  }
-
-  // map item centers into Hilbert coordinate space and calculate Hilbert values
-  auto wHilbertValues = detail::computeHilbertValues(wNumItems, wBounds, mBoxes);
-
-  // sort items by their Hilbert value (for packing later)
-  if (!std::is_sorted(wHilbertValues.begin(), wHilbertValues.end())) {
-    sort<IndexType>(wHilbertValues.data(),
-                    0UL,
-                    wNumItems - 1UL,
-                    std::numeric_limits<detail::HilbertValueType>::digits,
-                    wNodeSize);
-  }
-
-  for (size_t wIdx = 0UL, wPosition = 0UL, wParentPosition = wNumItems; wIdx < mLevelBounds.size() - 1UL; ++wIdx) {
-    const auto wEnd = mLevelBounds[wIdx];
-
-    // generate a parent node for each block of consecutive <nodeSize> nodes
-    while (wPosition < wEnd) {
-      const auto wNodeIndex = encodeNodeIndex<IndexType>(wPosition);
-      auto wNodeBox = wBoxes[wPosition++];
-
-      // calculate bbox for the new node
-      for (size_t wCount = 1UL; wCount < wNodeSize && wPosition < wEnd; ++wCount, ++wPosition) {
-        detail::updateBounds(wNodeBox, wBoxes[wPosition]);
-      }
-
-      // add the new node to the tree data
-      wIndexes[wParentPosition] = wNodeIndex;
-      wBoxes[wParentPosition++] = wNodeBox;
-    }
-  }
-}
-
-// In-place MSD radix dispatch: stops once a range fits inside one node, uses a vectorizable
-// rank-count sort for tiny ranges, 4-bit radix (256 B stack) for small buckets, and 8-bit radix
-// for large buckets.
-template <typename ArrayType>
-template <typename IndexType>
-void Flatbush<ArrayType>::sort(
-    detail::HilbertValueType* iValues, size_t iLeft, size_t iRight, uint32_t iShift, size_t iNodeSize) noexcept {
-  static constexpr size_t kRankCutoff = 24UL;
-  static constexpr size_t kFourBitCutoff = 256UL;
-
-  // Membership is settled once a range lies inside one node; order within a node cannot change its box
-  const auto wNodeSize = static_cast<uint32_t>(iNodeSize);
-  if (static_cast<uint32_t>(iLeft) / wNodeSize >= static_cast<uint32_t>(iRight) / wNodeSize) {
-    return;
-  }
-
-  const auto wCount = iRight - iLeft + 1UL;
-  if (wCount <= kRankCutoff) {
-    rankSort<IndexType, kRankCutoff>(iValues, iLeft, iRight);
-  } else if (wCount <= kFourBitCutoff || (iShift & 7U) != 0U) {
-    radixSort<IndexType, 4U>(iValues, iLeft, iRight, iShift, iNodeSize);
-  } else {
-    radixSort<IndexType, 8U>(iValues, iLeft, iRight, iShift, iNodeSize);
-  }
-}
-
-// In-place MSD radix pass that permutes values, boxes, and indexes by rotating each cycle through
-// locals (one read + one write per moved element, zero heap allocation).
-template <typename ArrayType>
-template <typename IndexType, uint32_t DigitBits>
-void Flatbush<ArrayType>::radixSort(
-    detail::HilbertValueType* iValues, size_t iLeft, size_t iRight, uint32_t iShift, size_t iNodeSize) noexcept {
-  static constexpr auto kDigits = 1UL << DigitBits;
-  static constexpr auto kDigitMask = static_cast<detail::HilbertValueType>(kDigits - 1UL);
-  const auto wCount = iRight - iLeft + 1UL;
-  auto* const wBoxes = &mBoxes[0];
-  auto* const wIndexes = indexes<IndexType>();
-
-  while (iShift >= DigitBits) {
-    iShift -= DigitBits;
-    // Positions are bounded by the uint32_t item count, so counts and cursors need no more width
-    std::array<uint32_t, kDigits> wBucketEnd {};
-
-    for (auto wIdx = iLeft; wIdx <= iRight; ++wIdx) {
-      ++wBucketEnd[(iValues[wIdx] >> iShift) & kDigitMask];
-    }
-
-    // All keys share this digit: skip permutation and advance straight to the next digit
-    if (wBucketEnd[(iValues[iLeft] >> iShift) & kDigitMask] == wCount) {
-      continue;
-    }
-
-    std::array<uint32_t, kDigits> wCursor;
-    auto wRunning = static_cast<uint32_t>(iLeft);
-
-    for (size_t wDigit = 0UL; wDigit < kDigits; ++wDigit) {
-      wCursor[wDigit] = wRunning;
-      wRunning += wBucketEnd[wDigit];
-      wBucketEnd[wDigit] = wRunning;
-    }
-
-    // Settling every bucket before the last leaves the last bucket holding only its own elements
-    for (size_t wDigit = 0UL; wDigit + 1UL < kDigits; ++wDigit) {
-      while (wCursor[wDigit] < wBucketEnd[wDigit]) {
-        const auto wSource = static_cast<size_t>(wCursor[wDigit]);
-        auto wKey = iValues[wSource];
-        auto wTarget = (wKey >> iShift) & kDigitMask;
-
-        if (wTarget != wDigit) {
-          auto wBox = wBoxes[wSource];
-          auto wIndex = wIndexes[wSource];
-
-          do {
-            const auto wDest = static_cast<size_t>(wCursor[wTarget]++);
-            std::swap(wKey, iValues[wDest]);
-            std::swap(wBox, wBoxes[wDest]);
-            std::swap(wIndex, wIndexes[wDest]);
-            wTarget = (wKey >> iShift) & kDigitMask;
-          } while (wTarget != wDigit);
-
-          iValues[wSource] = wKey;
-          wBoxes[wSource] = wBox;
-          wIndexes[wSource] = wIndex;
-        }
-
-        ++wCursor[wDigit];
-      }
-    }
-
-    if (iShift == 0U) {
-      return;
-    }
-
-    auto wStart = static_cast<uint32_t>(iLeft);
-
-    for (size_t wDigit = 0UL; wDigit < kDigits; ++wDigit) {
-      if (wBucketEnd[wDigit] > wStart + 1U) {
-        sort<IndexType>(iValues, wStart, wBucketEnd[wDigit] - 1U, iShift, iNodeSize);
-      }
-
-      wStart = wBucketEnd[wDigit];
-    }
-
-    return;
-  }
-}
-
-// Sorts a small slice by counting each key's rank so the comparisons stay branchless and vectorize.
-// Boxes and indexes are scattered into stack scratch and copied back; Hilbert values are not read again.
-template <typename ArrayType>
-template <typename IndexType, size_t MaxCount>
-void Flatbush<ArrayType>::rankSort(const detail::HilbertValueType* iValues, size_t iLeft, size_t iRight) noexcept {
-  const auto wCount = iRight - iLeft + 1UL;
-  const auto* const wKeys = iValues + iLeft;
-  auto* const wBoxes = &mBoxes[iLeft];
-  auto* const wIndexes = indexes<IndexType>() + iLeft;
-  std::array<Box<ArrayType>, MaxCount> wSortedBoxes;
-  std::array<IndexType, MaxCount> wSortedIndexes;
-
-  for (size_t wIdx = 0UL; wIdx < wCount; ++wIdx) {
-    const auto wKey = wKeys[wIdx];
-    uint32_t wRank = 0U;
-
-    for (size_t wOther = 0UL; wOther < wIdx; ++wOther) {
-      wRank += static_cast<uint32_t>(wKeys[wOther] <= wKey);
-    }
-
-    for (size_t wOther = wIdx + 1UL; wOther < wCount; ++wOther) {
-      wRank += static_cast<uint32_t>(wKeys[wOther] < wKey);
-    }
-
-    wSortedBoxes[wRank] = wBoxes[wIdx];
-    wSortedIndexes[wRank] = wIndexes[wIdx];
-  }
-
-  std::memcpy(wBoxes, wSortedBoxes.data(), wCount * sizeof(Box<ArrayType>));
-  std::memcpy(wIndexes, wSortedIndexes.data(), wCount * sizeof(IndexType));
-}
 
 template <typename ArrayType>
 template <typename IndexType, typename FilterFn, typename Visitor>
@@ -1670,14 +1677,14 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
 
   // Depth-first traversal starting below the root, whose bounds are already checked above
   const auto wNodeSize = nodeSize();
-  std::vector<SearchNode<IndexType>> wQueue;
+  std::vector<detail::SearchNode<IndexType>> wQueue;
   wQueue.reserve(wNodeSize << 2U);
   wQueue.emplace_back(wIndexes[mBoxes.size() - 1UL], mLevelBounds.size() - 2UL);
 
   while (!wQueue.empty() && wNumResults < iMaxResults) {
     const auto wNode = wQueue.back();
     wQueue.pop_back();
-    auto wNodeIndex = decodeNodeIndex(wNode.mIndex);
+    auto wNodeIndex = detail::decodeNodeIndex(wNode.mIndex);
     const auto wLevel = static_cast<size_t>(wNode.mLevel);
     const auto wContained = (wNode.mIndex & 1U) != 0U;
     const auto wInternalNode = wLevel != 0UL;
@@ -1687,7 +1694,7 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
       auto wCount = wNodeSize;
 
       for (auto wDepth = wLevel; wDepth > 0UL; --wDepth) {
-        wNodeIndex = decodeNodeIndex(wIndexes[wNodeIndex]);
+        wNodeIndex = detail::decodeNodeIndex(wIndexes[wNodeIndex]);
         wCount = std::min(wCount * wNodeSize, wNumItems);
       }
 
@@ -1704,7 +1711,7 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
     // Whenever the node just popped is a leaf it pushes no children, so the new top is the
     // one after it; requesting it now gives the load a whole node of work to hide behind
     if (!wQueue.empty() && (wQueue.back().mIndex & 1U) == 0U) {
-      const auto wNextIndex = decodeNodeIndex(wQueue.back().mIndex);
+      const auto wNextIndex = detail::decodeNodeIndex(wQueue.back().mIndex);
       detail::prefetchNode(&mBoxes[wNextIndex], std::min(wNodeSize, mBoxes.size() - wNextIndex));
     }
 
@@ -1763,7 +1770,7 @@ auto Flatbush<ArrayType>::search(Visitor&& iVisitorFn,
                                  const Box<ArrayType>& iBounds,
                                  const FilterFn& iFilterFn,
                                  size_t iMaxResults) const -> SearchVisitedResultFrom<Visitor> {
-  if (mIsWideIndex) {
+  if (mBoxes.size() > gMaxNumNodes) {
     return searchImpl<WideIndexType>(iBounds, iFilterFn, iMaxResults, iVisitorFn);
   }
 
@@ -1819,7 +1826,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
   const auto wReturnAll = kCanReturnAll && iMaxResults >= wNumItems &&
                           (iMaxDistance >= gMaxDistance ||
                            detail::computeMaxDistanceSquared(iPoint, mBounds) <= wThreshold);
-  std::vector<NeighborNode<IndexType>> wQueue;
+  std::vector<detail::NeighborNode<IndexType>> wQueue;
   wQueue.reserve(wReturnAll ? wNumItems : (wNodeSize << 2U));
 
   if (kDefaultVisitorFn) {
@@ -1860,7 +1867,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
 
   // A greedy first descent finds a real leaf to bound by, queueing every sibling it scores on the way
   if (kCanBound && wTrackNearest && mLevelBounds.size() > 2UL) {
-    auto wNodeIndex = decodeNodeIndex(wIndexes[mBoxes.size() - 1UL]);
+    auto wNodeIndex = detail::decodeNodeIndex(wIndexes[mBoxes.size() - 1UL]);
 
     for (auto wLevel = mLevelBounds.size() - 2UL;; --wLevel) {
       const auto wEnd = std::min(wNodeIndex + wNodeSize, mLevelBounds[wLevel]);
@@ -1883,11 +1890,11 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
         break;
       }
 
-      wNodeIndex = decodeNodeIndex(wIndexes[wQueue[wBestSlot].mId]);
+      wNodeIndex = detail::decodeNodeIndex(wIndexes[wQueue[wBestSlot].mId]);
       wQueue.erase(wQueue.begin() + static_cast<ptrdiff_t>(wBestSlot));
     }
 
-    wQueue.erase(std::remove_if(wQueue.begin(), wQueue.end(), BeyondDistance { wBound }), wQueue.end());
+    wQueue.erase(std::remove_if(wQueue.begin(), wQueue.end(), detail::BeyondDistance { wBound }), wQueue.end());
     std::sort(wQueue.begin(), wQueue.end());
   } else {
     // Seed traversal with the root node
@@ -1915,7 +1922,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
       ++wNumResults;
     } else {
       // Node entry: prefetch and enqueue children within the current distance bound
-      const auto wNodeIndex = decodeNodeIndex(wIndexes[wEntry.mId]);
+      const auto wNodeIndex = detail::decodeNodeIndex(wIndexes[wEntry.mId]);
       const auto wLevel = static_cast<size_t>(wEntry.mLevel - 1U);
       const auto wLevelEnd = mLevelBounds[wLevel];
       const auto wLastAtLevel = wLevelEnd - 1UL;
@@ -1927,7 +1934,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
       if (!wTrackNearest && !wQueue.empty()) {
         const auto& wNext = wUseHeap ? wQueue.front() : wQueue.back();
         if (wNext.mLevel != 0U) {
-          const auto wNextIndex = decodeNodeIndex(wIndexes[wNext.mId]);
+          const auto wNextIndex = detail::decodeNodeIndex(wIndexes[wNext.mId]);
           const auto wNextEnd = std::min(wNextIndex + wNodeSize, mLevelBounds[wNext.mLevel - 1U]);
           detail::prefetchNode(&mBoxes[wNextIndex], wNextEnd - wNextIndex);
         }
@@ -1985,7 +1992,7 @@ auto Flatbush<ArrayType>::neighbors(Visitor&& iVisitorFn,
                                     double iMaxDistance,
                                     const FilterFn& iFilterFn,
                                     const DistanceFn& iDistanceFn) const -> NeighborsVisitedResultFrom<Visitor> {
-  if (mIsWideIndex) {
+  if (mBoxes.size() > gMaxNumNodes) {
     return neighborsImpl<WideIndexType>(iPoint, iMaxResults, iMaxDistance, iFilterFn, iDistanceFn, iVisitorFn);
   }
 
