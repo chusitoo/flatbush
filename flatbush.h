@@ -772,18 +772,22 @@ FLATBUSH_NODISCARD FLATBUSH_CONSTEXPR_14 inline bool tryCalculateDataSize(size_t
 }
 
 inline std::vector<size_t> computeLevelBounds(size_t iNumItems, size_t iNodeSize) {
-  std::vector<size_t> wLevelBounds;
+  // Deepest valid tree: gMinNodeSize == 2 with root's child level starting at <= UINT32_MAX / 4 (30 levels)
+  static constexpr size_t kMaxLevels = std::numeric_limits<WideIndexType>::digits - 2UL;
+  static_assert(gMinNodeSize >= 2U, "kMaxLevels assumes branching factor >= 2");
+  std::array<size_t, kMaxLevels> wLevelBounds;
   size_t wCount = iNumItems;
   size_t wNumNodes = iNumItems;
-  wLevelBounds.push_back(wNumNodes);
+  size_t wNumLevels = 0UL;
+  wLevelBounds[wNumLevels++] = wNumNodes;
 
   do {
     wCount = (wCount + iNodeSize - 1UL) / iNodeSize;
     wNumNodes += wCount;
-    wLevelBounds.push_back(wNumNodes);
+    wLevelBounds[wNumLevels++] = wNumNodes;
   } while (wCount > 1UL);
 
-  return wLevelBounds;
+  return std::vector<size_t>(wLevelBounds.data(), wLevelBounds.data() + wNumLevels);
 }
 
 constexpr size_t encodeNodeIndex(size_t iPosition) noexcept {
