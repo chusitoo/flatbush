@@ -245,16 +245,16 @@ The library automatically detects and uses SIMD instructions for improved perfor
 
 ## Performance
 
-On an i7-1185G7 @ 3.00GHz, Win11 version 25H2 / Ubuntu 24.04.2 LTS
+Measured on i7-1185G7 @ 3.00GHz
 
 bench test | clang 18.1.3  | gcc 13.3.0 | cl 19.51.36260
 --- | --- | --- | ---
-index 1000000 rectangles: | 55ms | 51ms | 72ms
-1000 searches 10%: | 53ms | 57ms | 76ms
-1000 searches 1%: | 15ms | 15ms | 17ms
+index 1000000 rectangles: | 49ms | 40ms | 67ms
+1000 searches 10%: | 48ms | 50ms | 88ms
+1000 searches 1%: | 14ms | 15ms | 16ms
 1000 searches 0.01%: | 2ms | 2ms | 2ms
-1000 searches of 100 neighbors: | 11ms | 11ms | 12ms
-1 searches of 1000000 neighbors: | 58ms | 55ms | 63ms
-100000 searches of 1 neighbors: | 106ms | 122ms | 153ms
+1000 searches of 100 neighbors: | 13ms | 11ms | 14ms
+1 searches of 1000000 neighbors: | 58ms | 57ms | 72ms
+100000 searches of 1 neighbors: | 100ms | 91ms | 138ms
 
 Runner benchmarks over time for [gcc](https://chusitoo.github.io/flatbush/benchmarks/g++) and [clang](https://chusitoo.github.io/flatbush/benchmarks/clang++)
