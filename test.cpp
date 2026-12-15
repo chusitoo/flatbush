@@ -2026,6 +2026,24 @@ TEST(FlatbushTest, NeighborsDoNotOverflowTheMetric) {
   EXPECT_EQ(wIndex.neighbors({ 0.0F, 0.0F }, kNumItems, 2e30).size(), kNumItems);
 }
 
+TEST(FlatbushTest, NearestNeighborSearchesAcrossSubtrees) {
+  // Five points with nodeSize 2 form a 4-level tree whose left subtree [0,0..10,10]
+  // lures the greedy descent away from the trailing right subtree at (10, 0)
+  flatbush::FlatbushBuilder<double> wBuilder(5, 2);
+  wBuilder.add(flatbush::Point<double> { 0, 0 });
+  wBuilder.add(flatbush::Point<double> { 0, 5 });
+  wBuilder.add(flatbush::Point<double> { 0, 10 });
+  wBuilder.add(flatbush::Point<double> { 10, 9 });
+  wBuilder.add(flatbush::Point<double> { 10, 0 });
+  const auto wIndex = wBuilder.finish();
+
+  EXPECT_EQ(wIndex.neighbors({ 9, 1 }, 1), std::vector<size_t> { 4UL });
+  EXPECT_EQ(wIndex.neighbors({ 9, 1 }, 1, 2.0), std::vector<size_t> { 4UL });
+  EXPECT_TRUE(wIndex.neighbors({ 9, 1 }, 1, 1.0).empty());
+  // The short trailing subtree at (10, 0) holds only one item and must not tighten k = 2's bound
+  EXPECT_EQ(wIndex.neighbors({ 10, 0 }, 2), (std::vector<size_t> { 4UL, 3UL }));
+}
+
 TEST(FlatbushTest, SignedIntegerMetricKeepsFullPrecision) {
   const flatbush::Point<int32_t> wPoint { 0, 0 };
   const flatbush::Box<int32_t> wNear { 2147483585, 0, 2147483585, 0 };
