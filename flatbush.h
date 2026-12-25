@@ -1299,6 +1299,9 @@ void FlatbushBuilder<ArrayType>::radixSort(detail::HilbertValueType* iValues,
                                            size_t iNodeSize) noexcept {
   static constexpr auto kDigits = 1UL << DigitBits;
   static constexpr auto kDigitMask = static_cast<detail::HilbertValueType>(kDigits - 1UL);
+  // Prefetching destinations only pays off once the boxes outgrow the caches
+  static constexpr size_t kPrefetchCutoff = 8UL * 1024UL * 1024UL;
+  const auto wPrefetch = detail::bit_cast<uintptr_t>(iIndexes) - detail::bit_cast<uintptr_t>(iBoxes) > kPrefetchCutoff;
   const auto wCount = iRight - iLeft + 1UL;
 
   while (iShift >= DigitBits) {
@@ -1337,6 +1340,12 @@ void FlatbushBuilder<ArrayType>::radixSort(detail::HilbertValueType* iValues,
 
           do {
             const auto wDest = static_cast<size_t>(wCursor[wTarget]++);
+            // Buckets are filled in random order, so fetch the slot this one takes next
+            if (wPrefetch) {
+              detail::prefetchNode(iValues + wDest + 1UL, 1UL);
+              detail::prefetchNode(iBoxes + wDest + 1UL, 1UL);
+              detail::prefetchNode(iIndexes + wDest + 1UL, 1UL);
+            }
             std::swap(wKey, iValues[wDest]);
             std::swap(wBox, iBoxes[wDest]);
             std::swap(wIndex, iIndexes[wDest]);
@@ -1672,6 +1681,15 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
     return true;
   };
 
+  // One bit per intersecting box, so the branches that follow run for hits only
+  const auto wIntersectMask = [&](size_t iStart, size_t iCount) -> uint64_t {
+    uint64_t wMask = 0U;
+    for (size_t wLane = 0UL; wLane < iCount; ++wLane) {
+      wMask |= static_cast<uint64_t>(detail::boxesIntersect(iBounds, mBoxes[iStart + wLane])) << wLane;
+    }
+    return wMask;
+  };
+
   // Fast path: query covers the entire index, so every item matches
   if (detail::boxContains(iBounds, mBounds)) {
     return wVisitContained(0UL, wNumItems);
@@ -1721,14 +1739,12 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
       // Internal node: enqueue intersecting children, tagging fully contained ones
       const auto wChildLevel = wLevel - 1UL;
 
-      for (auto wPosition = wNodeIndex; wPosition < wEnd; ++wPosition) {
-        if (detail::boxesIntersect(iBounds, mBoxes[wPosition])) {
+      for (auto wStart = wNodeIndex; wStart < wEnd; wStart += kIntersectMaskSize) {
+        const auto wOffset = std::min(kIntersectMaskSize, wEnd - wStart);
+        for (auto wMask = wIntersectMask(wStart, wOffset); wMask != 0U; wMask &= wMask - 1U) {
+          const auto wPosition = wStart + detail::lowestSetBitIndex(wMask);
           const auto wChildContained = detail::boxContains(iBounds, mBoxes[wPosition]);
-
-          if (kStopAtContained && wChildContained) {
-            return false;
-          }
-
+          if (kStopAtContained && wChildContained) return false;
           wQueue.emplace_back(wIndexes[wPosition] | (wChildContained ? 1U : 0U), wChildLevel);
         }
       }
@@ -1737,12 +1753,8 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
       for (auto wStart = wNodeIndex; wStart < wEnd && wNumResults < iMaxResults;) {
         // Cap candidates by remaining result slots so the filter loop needs no limit check.
         const auto wCount = std::min({ kIntersectMaskSize, wEnd - wStart, iMaxResults - wNumResults });
-        uint64_t wMask = 0U;
-        // One bit per hit separates intersection checks from filtering.
-        for (size_t wLane = 0UL; wLane < wCount; ++wLane) {
-          const auto wIntersect = detail::boxesIntersect(iBounds, mBoxes[wStart + wLane]);
-          wMask |= static_cast<uint64_t>(wIntersect) << wLane;
-        }
+
+        auto wMask = wIntersectMask(wStart, wCount);
         // Find the lowest set bits to preserve result and callback order.
         while (wMask != 0U) {
           const auto wLane = detail::lowestSetBitIndex(wMask);
