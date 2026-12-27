@@ -285,7 +285,9 @@ inline size_t reserveAligned(std::vector<uint8_t>& ioData, size_t iDataSize) {
 }
 
 inline size_t lowestSetBitIndex(uint64_t iMask) noexcept {
-#if defined(__GNUC__) || defined(__clang__)
+#if defined(__cpp_lib_bitops) && __cpp_lib_bitops >= 201907L
+  return static_cast<size_t>(std::countr_zero(iMask));
+#elif defined(__GNUC__) || defined(__clang__)
   return static_cast<size_t>(__builtin_ctzll(iMask));
 #elif defined(_MSC_VER) && defined(_M_X64)
   unsigned long wBitIndex;
@@ -1271,12 +1273,11 @@ void FlatbushBuilder<ArrayType>::sort(detail::HilbertValueType* iValues,
                 "Hilbert key width must be a multiple of the 8-bit radix pass");
 
   // Membership is settled once a range lies inside one node; order within a node cannot change its box
-  const auto wNodeSize = static_cast<uint32_t>(iNodeSize);
-  if (static_cast<uint32_t>(iLeft) / wNodeSize >= static_cast<uint32_t>(iRight) / wNodeSize) {
+  const auto wCount = iRight - iLeft + 1UL;
+  if (wCount <= iNodeSize && static_cast<uint32_t>(iLeft) % static_cast<uint32_t>(iNodeSize) + wCount <= iNodeSize) {
     return;
   }
 
-  const auto wCount = iRight - iLeft + 1UL;
   if (wCount <= kRankCutoff) {
     rankSort<kRankCutoff>(iValues, iBoxes, iIndexes, iLeft, iRight);
   } else if (wCount <= kFourBitCutoff) {
