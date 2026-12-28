@@ -737,9 +737,15 @@ inline HilbertValues computeHilbertValues(size_t iNumItems,
                     wScaleX * (static_cast<double>(wBox.mMaxX) - wMinX);
     const auto wY = wScaleY * (static_cast<double>(wBox.mMinY) - wMinY) +
                     wScaleY * (static_cast<double>(wBox.mMaxY) - wMinY);
-    const auto wClampedX = std::isfinite(wX) ? static_cast<uint32_t>(std::max(0.0, std::min(gMaxHilbert, wX))) : 0U;
-    const auto wClampedY = std::isfinite(wY) ? static_cast<uint32_t>(std::max(0.0, std::min(gMaxHilbert, wY))) : 0U;
-    wHilbertValues[wIdx] = HilbertXYToIndex(wClampedX, wClampedY);
+    // Signed, because SSE2 cannot convert to unsigned directly
+    const auto wClampedX = std::isfinite(wX) ? static_cast<int32_t>(std::max(0.0, std::min(gMaxHilbert, wX))) : 0;
+    const auto wClampedY = std::isfinite(wY) ? static_cast<int32_t>(std::max(0.0, std::min(gMaxHilbert, wY))) : 0;
+    wHilbertValues[wIdx] = (static_cast<uint32_t>(wClampedX) << 16U) | static_cast<uint32_t>(wClampedY);
+  }
+
+  // Each slot holds x << 16 | y until here; MSVC cannot vectorize this step inside the loop above
+  for (auto& wValue : wHilbertValues) {
+    wValue = HilbertXYToIndex(wValue >> 16U, wValue & 0xFFFFU);
   }
 
   return wHilbertValues;
@@ -1298,6 +1304,7 @@ void FlatbushBuilder<ArrayType>::radixSort(detail::HilbertValueType* iValues,
                                            size_t iRight,
                                            uint32_t iShift,
                                            size_t iNodeSize) noexcept {
+  static constexpr auto kBoxesAhead = detail::kCacheLineSize / kBoxByteSize + 1UL;
   static constexpr auto kDigits = 1UL << DigitBits;
   static constexpr auto kDigitMask = static_cast<detail::HilbertValueType>(kDigits - 1UL);
   const auto wCount = iRight - iLeft + 1UL;
@@ -1317,10 +1324,13 @@ void FlatbushBuilder<ArrayType>::radixSort(detail::HilbertValueType* iValues,
     }
 
     std::array<uint32_t, kDigits> wCursor;
+    // Digit under each cursor, loaded a step early so that a cycle does not stall on every key
+    std::array<uint32_t, kDigits> wNextTarget;
     auto wRunning = static_cast<uint32_t>(iLeft);
 
     for (size_t wDigit = 0UL; wDigit < kDigits; ++wDigit) {
       wCursor[wDigit] = wRunning;
+      wNextTarget[wDigit] = (iValues[std::min<size_t>(wRunning, iRight)] >> iShift) & kDigitMask;
       wRunning += wBucketEnd[wDigit];
       wBucketEnd[wDigit] = wRunning;
     }
@@ -1338,10 +1348,13 @@ void FlatbushBuilder<ArrayType>::radixSort(detail::HilbertValueType* iValues,
 
           do {
             const auto wDest = static_cast<size_t>(wCursor[wTarget]++);
+            const auto wBucket = wTarget;
+            wTarget = wNextTarget[wBucket];
+            wNextTarget[wBucket] = (iValues[std::min<size_t>(wDest + 1UL, iRight)] >> iShift) & kDigitMask;
+            detail::prefetchNode(&iBoxes[std::min<size_t>(wDest + kBoxesAhead, iRight)], 1UL);
             std::swap(wKey, iValues[wDest]);
             std::swap(wBox, iBoxes[wDest]);
             std::swap(wIndex, iIndexes[wDest]);
-            wTarget = (wKey >> iShift) & kDigitMask;
           } while (wTarget != wDigit);
 
           iValues[wSource] = wKey;
@@ -1386,19 +1399,17 @@ void FlatbushBuilder<ArrayType>::rankSort(const detail::HilbertValueType* iValue
   auto* const wIndexes = iIndexes + iLeft;
   std::array<Box<ArrayType>, MaxCount> wSortedBoxes;
   std::array<IndexType, MaxCount> wSortedIndexes;
+  std::array<uint32_t, MaxCount> wTies {};
 
   for (size_t wIdx = 0UL; wIdx < wCount; ++wIdx) {
-    const auto wValue = wValues[wIdx];
     uint32_t wRank = 0U;
 
-    for (size_t wOther = 0UL; wOther < wIdx; ++wOther) {
-      wRank += static_cast<uint32_t>(wValues[wOther] <= wValue);
+    for (size_t wOther = 0UL; wOther < wCount; ++wOther) {
+      wRank += static_cast<uint32_t>(wValues[wOther] < wValues[wIdx]);
     }
 
-    for (size_t wOther = wIdx + 1UL; wOther < wCount; ++wOther) {
-      wRank += static_cast<uint32_t>(wValues[wOther] < wValue);
-    }
-
+    // Equal keys share a rank, so they take consecutive slots in their current order
+    wRank += wTies[wRank]++;
     wSortedBoxes[wRank] = wBoxes[wIdx];
     wSortedIndexes[wRank] = wIndexes[wIdx];
   }
@@ -1716,6 +1727,7 @@ bool Flatbush<ArrayType>::searchImpl(const Box<ArrayType>& iBounds,
     if (!wQueue.empty() && (wQueue.back().mIndex & 1U) == 0U) {
       const auto wNextIndex = detail::decodeNodeIndex(wQueue.back().mIndex);
       detail::prefetchNode(&mBoxes[wNextIndex], std::min(wNodeSize, mBoxes.size() - wNextIndex));
+      detail::prefetchNode(&wIndexes[wNextIndex], std::min(wNodeSize, mBoxes.size() - wNextIndex));
     }
 
     if (wInternalNode) {
@@ -1927,6 +1939,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
       const auto wInternalNode = wLevel != 0UL;
 
       detail::prefetchNode(&mBoxes[wNodeIndex], wEnd - wNodeIndex);
+      detail::prefetchNode(&wIndexes[wNodeIndex], wEnd - wNodeIndex);
       // If the next queued entry is a subtree, overlap its fetch with this node scan
       if (!wQueue.empty() && !wTrackNearest) {
         const auto& wNext = wUseHeap ? wQueue.front() : wQueue.back();
