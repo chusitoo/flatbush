@@ -25,7 +25,7 @@ SOFTWARE.
 #ifndef FLATBUSH_FLATBUSH_H
 #define FLATBUSH_FLATBUSH_H
 
-#include <algorithm>    // for max, min, sort, inplace_merge
+#include <algorithm>    // for max, min, sort
 #include <array>        // for array
 #include <cmath>        // for isnan
 #include <cstdint>      // for uint32_t, uint8_t, uint16_t, int16_t, int32_t, int8_t
@@ -205,23 +205,14 @@ struct SearchNode {
 
 template <typename IndexType>
 struct NeighborNode {
-  // Left uninitialized on purpose: a default member initializer would make the default
-  // constructor non trivial, and inplace_merge then move constructs its whole temporary
-  // buffer on every call. Nothing reads a slot before the merge writes it.
-  // cppcheck-suppress uninitMemberVar
-  NeighborNode() noexcept = default;
-  constexpr NeighborNode(size_t iId, size_t iLevel, double iDistance) noexcept
-      : mId(static_cast<IndexType>(iId)), mLevel(static_cast<IndexType>(iLevel)), mDistance(iDistance) {}
+  constexpr NeighborNode(size_t iId, size_t iSibling, double iDistance) noexcept
+      : mId(static_cast<IndexType>(iId)), mSibling(static_cast<IndexType>(iSibling)), mDistance(iDistance) {}
   constexpr bool operator<(const NeighborNode& iOther) const noexcept { return iOther.mDistance < mDistance; }
 
-  IndexType mId;     // leaf position if mLevel == 0, stored child offset (<< 2) otherwise
-  IndexType mLevel;  // 0 for a leaf item, tree level + 1 for a node
+  IndexType mId;       // box position, or the item itself when every item is returned
+  IndexType mSibling;  // list entry holding its next farther sibling, 0 if it has none
   double mDistance;
 };
-
-static_assert(std::is_trivially_default_constructible<NeighborNode<NarrowIndexType>>::value &&
-                  std::is_trivially_default_constructible<NeighborNode<WideIndexType>>::value,
-              "A non trivial default constructor makes inplace_merge build its whole buffer");
 
 struct BeyondDistance {
   double mBound;
@@ -231,6 +222,62 @@ struct BeyondDistance {
     return iItem.mDistance > mBound;
   }
 };
+
+// Position in farthest first order. Counting keeps the comparisons branchless, and ties keep their order
+inline size_t rankOf(const double* iDistances, size_t iCount, size_t iIndex) noexcept {
+  const auto wDistance = iDistances[iIndex];
+  size_t wRank = 0UL;
+
+  for (size_t wIdx = 0UL; wIdx < iIndex; ++wIdx) {
+    wRank += static_cast<size_t>(iDistances[wIdx] >= wDistance);
+  }
+
+  for (size_t wIdx = iIndex + 1UL; wIdx < iCount; ++wIdx) {
+    wRank += static_cast<size_t>(iDistances[wIdx] > wDistance);
+  }
+
+  return wRank;
+}
+
+constexpr size_t kHeapArity = 4UL;
+
+// The nearest node is in front of the heap, and its replacement stays ahead of others at the same distance
+template <typename IndexType>
+inline void replaceFront(std::vector<NeighborNode<IndexType>>& ioHeap, const NeighborNode<IndexType>& iNode) noexcept {
+  const auto wSize = ioHeap.size();
+  size_t wHole = 0UL;
+
+  for (size_t wFirst = 1UL; wFirst < wSize; wFirst = kHeapArity * wHole + 1UL) {
+    const auto wEnd = std::min(wFirst + kHeapArity, wSize);
+    auto wNearest = wFirst;
+    auto wDistance = ioHeap[wFirst].mDistance;
+
+    for (auto wIdx = wFirst + 1UL; wIdx < wEnd; ++wIdx) {
+      const auto wIsNearer = ioHeap[wIdx].mDistance < wDistance;
+      wDistance = wIsNearer ? ioHeap[wIdx].mDistance : wDistance;
+      wNearest = wIsNearer ? wIdx : wNearest;
+    }
+
+    if (wDistance >= iNode.mDistance) break;
+    ioHeap[wHole] = ioHeap[wNearest];
+    wHole = wNearest;
+  }
+
+  ioHeap[wHole] = iNode;
+}
+
+template <typename IndexType>
+inline void pushNode(std::vector<NeighborNode<IndexType>>& ioHeap, const NeighborNode<IndexType>& iNode) {
+  auto wHole = ioHeap.size();
+  ioHeap.push_back(iNode);
+
+  while (wHole > 0UL && ioHeap[(wHole - 1UL) / kHeapArity].mDistance > iNode.mDistance) {
+    ioHeap[wHole] = ioHeap[(wHole - 1UL) / kHeapArity];
+    wHole = (wHole - 1UL) / kHeapArity;
+  }
+
+  ioHeap[wHole] = iNode;
+}
 
 #if defined(__cpp_lib_bit_cast) && __cpp_lib_bit_cast >= 201806L
 using std::bit_cast;
@@ -1803,9 +1850,6 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
                                         const FilterFn& iFilterFn,
                                         const DistanceFn& iDistanceFn,
                                         Visitor& iVisitorFn) const {
-  static constexpr auto kMergeThreshold = 128UL * 1024UL;
-  static constexpr auto kIsWideIndex = std::is_same<IndexType, WideIndexType>::value;
-  static_assert(gMaxNumNodes <= kMergeThreshold, "Narrow index cannot exceed merge threshold");
   static constexpr auto kDefaultDistFn = std::is_same<typename std::decay<DistanceFn>::type, DefaultDistanceFn>::value;
   static constexpr auto kDefaultFilterFn = std::is_same<typename std::decay<FilterFn>::type, DefaultFilterFn>::value;
   static constexpr auto kDefaultVisitorFn = std::is_same<typename std::decay<Visitor>::type, DefaultVisitor>::value;
@@ -1857,7 +1901,6 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
   // Wanting a single result makes the closest leaf accepted so far a valid bound: nothing
   // farther away can displace it, so anything beyond it need not be queued at all
   const auto wTrackNearest = iMaxResults == 1UL;
-  const auto wUseHeap = kIsWideIndex && std::min(iMaxResults, wNumItems) > kMergeThreshold;
   // Every item under a node sits inside that node's box, so once a subtree is known to hold at
   // least iMaxResults of them its farthest corner is an upper bound on the k-th distance
   size_t wBoundLevel = 0UL;
@@ -1881,7 +1924,7 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
 
       for (auto wPosition = wNodeIndex; wPosition < wEnd; ++wPosition) {
         const auto wDistance = static_cast<double>(iDistanceFn(iPoint, mBoxes[wPosition]));
-        if (wLevel != 0UL) wQueue.emplace_back(wIndexes[wPosition], wLevel, wDistance);
+        if (wLevel != 0UL) wQueue.emplace_back(wPosition, 0UL, wDistance);
         const auto wIsBetter = wDistance <= wBestDist;
         wBestDist = wIsBetter ? wDistance : wBestDist;
         wBestPos = wIsBetter ? wPosition : wBestPos;
@@ -1897,81 +1940,132 @@ bool Flatbush<ArrayType>::neighborsImpl(const Point<ArrayType>& iPoint,
     wQueue.erase(std::remove_if(wQueue.begin(), wQueue.end(), detail::BeyondDistance { wBound }), wQueue.end());
     if (wBestDist <= wBound) wQueue.emplace_back(wBestPos, 0UL, wBound);
     std::sort(wQueue.begin(), wQueue.end());
+    std::reverse(wQueue.begin(), wQueue.end());  // nearest first is a valid heap
   } else {
     // Seed traversal with the root node
-    wQueue.emplace_back(wIndexes[mBoxes.size() - 1UL], mLevelBounds.size() - 1UL, 0.0);
+    wQueue.emplace_back(mBoxes.size() - 1UL, 0UL, 0.0);
   }
 
-  // Best-first traversal: always emit or expand the closest queued entry
+  // Of up to 16 children only the nearest is queued: the others wait in a slot, farthest first behind kNone
+  using Node = detail::NeighborNode<IndexType>;
+  static constexpr auto kNone = std::numeric_limits<IndexType>::max();
+  static constexpr size_t kChunkSize = 16UL;
+  const auto wSlotSize = std::min(kChunkSize, wNodeSize);
+  std::vector<IndexType> wSiblings;
+  std::vector<double> wSiblingDistances;  // for custom metrics only, which are called once per box
+  wSiblings.reserve(wSlotSize << 4U);
+  wSiblings.push_back(kNone);
+  size_t wFreeSlot = 0UL;
   size_t wNumResults = 0UL;
 
-  while (!wQueue.empty() && wNumResults < iMaxResults) {
-    const auto wEntry = wQueue.back();
-    wQueue.pop_back();
-    const auto wQueueSize = wQueue.size();
+  // Best-first traversal: always emit or expand the closest queued entry
+  while (!wQueue.empty()) {
+    const auto wEntry = wQueue.front();
+    const auto wSibling = wSiblings[wEntry.mSibling];
+    auto wIsReplaced = false;
+    // Overwriting the popped entry saves one of two passes over the heap
+    const auto wEnqueue = [&wQueue, &wIsReplaced](const Node& iNode) {
+      if (wIsReplaced) {
+        detail::pushNode(wQueue, iNode);
+      } else {
+        detail::replaceFront(wQueue, iNode);
+        wIsReplaced = true;
+      }
+    };
 
-    if (wEntry.mLevel == 0U) {
+    if (wEntry.mId < wNumItems) {
       // Leaf item: emit directly to the visitor
       if (!iVisitorFn(wIndexes[wEntry.mId], mBoxes[wEntry.mId], wEntry.mDistance)) {
         return false;
       }
-      ++wNumResults;
+      if (++wNumResults == iMaxResults) return true;
     } else {
-      // Node entry: prefetch and enqueue children within the current distance bound
-      const auto wNodeIndex = detail::decodeNodeIndex(wEntry.mId);
-      const auto wLevel = static_cast<size_t>(wEntry.mLevel - 1U);
+      // Node entry: levels are packed back to back, so its position tells where the children are
+      size_t wLevel = 0UL;
+      while (mLevelBounds[wLevel + 1UL] <= wEntry.mId) ++wLevel;
+      const size_t wLevelStart = wLevel == 0UL ? 0UL : mLevelBounds[wLevel - 1UL];
       const auto wLevelEnd = mLevelBounds[wLevel];
       const auto wLastAtLevel = wLevelEnd - 1UL;
-      const auto wEnd = std::min(wNodeIndex + wNodeSize, wLevelEnd);
       const auto wInternalNode = wLevel != 0UL;
+      // only a full node carries the count guarantee, and just the last of a level can be short
+      const auto wCanTighten = kCanBound && wInternalNode && wLevel >= wBoundLevel;
+      const auto wFirstChild = [=](size_t iPosition) {
+        return wLevelStart + (iPosition - wLevelEnd) * wNodeSize;
+      };
+      const auto wNodeIndex = wFirstChild(wEntry.mId);
+      const auto wEnd = std::min(wNodeIndex + wNodeSize, wLevelEnd);
 
       detail::prefetchNode(&mBoxes[wNodeIndex], wEnd - wNodeIndex);
-      // If the next queued entry is a subtree, overlap its fetch with this node scan
-      if (!wQueue.empty() && !wTrackNearest) {
-        const auto& wNext = wUseHeap ? wQueue.front() : wQueue.back();
-        if (wNext.mLevel != 0U) {
-          const auto wNextIndex = detail::decodeNodeIndex(wNext.mId);
-          const auto wNextEnd = std::min(wNextIndex + wNodeSize, mLevelBounds[wNext.mLevel - 1U]);
-          detail::prefetchNode(&mBoxes[wNextIndex], wNextEnd - wNextIndex);
-        }
+      // The sibling is a subtree as well and likely to be next, so overlap its fetch with this node scan
+      if (wSibling != kNone && !wTrackNearest) {
+        const auto wNextIndex = wFirstChild(wSibling);
+        detail::prefetchNode(&mBoxes[wNextIndex], std::min(wNextIndex + wNodeSize, wLevelEnd) - wNextIndex);
       }
 
-      if (wInternalNode) {
-        // only a full node carries the count guarantee, and just the last of a level can be short
-        const auto wCanTighten = kCanBound && wLevel >= wBoundLevel;
+      for (auto wStart = wNodeIndex; wStart < wEnd; wStart += kChunkSize) {
+        const auto wStop = std::min(wStart + kChunkSize, wEnd);
+        std::array<IndexType, kChunkSize> wPositions;
+        std::array<double, kChunkSize> wDistances;
+        std::array<IndexType, kChunkSize> wOrder;
+        size_t wCount = 0UL;
 
-        for (auto wPosition = wNodeIndex; wPosition < wEnd; ++wPosition) {
+        for (auto wPosition = wStart; wPosition < wStop; ++wPosition) {
           const auto wDistance = static_cast<double>(iDistanceFn(iPoint, mBoxes[wPosition]));
 
-          if (wDistance <= wBound) {
-            wQueue.emplace_back(wIndexes[wPosition], wLevel, wDistance);
-            wBound = wCanTighten && wPosition != wLastAtLevel
-                         ? std::min(wBound, detail::computeMaxDistanceSquared(iPoint, mBoxes[wPosition]))
-                         : wBound;
-          }
-        }
-      } else {
-        for (auto wPosition = wNodeIndex; wPosition < wEnd; ++wPosition) {
-          const auto wDistance = static_cast<double>(iDistanceFn(iPoint, mBoxes[wPosition]));
+          if (wDistance <= wBound && (wInternalNode || iFilterFn(wIndexes[wPosition], mBoxes[wPosition]))) {
+            wPositions[wCount] = static_cast<IndexType>(wPosition);
+            wDistances[wCount++] = wDistance;
 
-          if (wDistance <= wBound && iFilterFn(wIndexes[wPosition], mBoxes[wPosition])) {
-            wQueue.emplace_back(wPosition, 0UL, wDistance);
-            wBound = wTrackNearest ? wDistance : wBound;
+            if (wCanTighten && wPosition != wLastAtLevel) {
+              wBound = std::min(wBound, detail::computeMaxDistanceSquared(iPoint, mBoxes[wPosition]));
+            } else if (wTrackNearest && !wInternalNode) {
+              wBound = wDistance;
+            }
           }
         }
+
+        if (wCount == 0UL) continue;
+        auto wSlot = wFreeSlot;
+
+        if (wSlot != 0UL) {
+          wFreeSlot = wSiblings[wSlot];
+        } else {
+          wSlot = wSiblings.size();
+          wSiblings.resize(wSlot + wSlotSize);
+          if (!kDefaultDistFn) wSiblingDistances.resize(wSiblings.size());
+        }
+
+        for (size_t wIdx = 0UL; wIdx < wCount; ++wIdx) {
+          wOrder[detail::rankOf(wDistances.data(), wCount, wIdx)] = static_cast<IndexType>(wIdx);
+        }
+
+        wSiblings[wSlot] = kNone;
+
+        for (size_t wIdx = 1UL; wIdx < wCount; ++wIdx) {
+          wSiblings[wSlot + wIdx] = wPositions[wOrder[wIdx - 1UL]];
+          if (!kDefaultDistFn) wSiblingDistances[wSlot + wIdx] = wDistances[wOrder[wIdx - 1UL]];
+        }
+
+        const auto wNearest = wOrder[wCount - 1UL];
+        wEnqueue({ wPositions[wNearest], wSlot + wCount - 1UL, wDistances[wNearest] });
       }
     }
 
-    // Restore queue ordering (heap for large k, sorted merge for small k)
-    if (wUseHeap) {
-      for (auto wSize = wQueueSize + 1UL; wSize <= wQueue.size(); ++wSize) {
-        std::push_heap(wQueue.begin(), wQueue.begin() + static_cast<ptrdiff_t>(wSize));
-      }
-      if (!wQueue.empty()) std::pop_heap(wQueue.begin(), wQueue.end());
-    } else if (wQueue.size() > wQueueSize) {
-      const auto wMid = wQueue.begin() + static_cast<ptrdiff_t>(wQueueSize);
-      std::sort(wMid, wQueue.end());
-      std::inplace_merge(wQueue.begin(), wMid, wQueue.end());
+    if (wSibling != kNone) {
+      wEnqueue({ wSibling,
+                 wEntry.mSibling - 1UL,
+                 kDefaultDistFn ? static_cast<double>(iDistanceFn(iPoint, mBoxes[wSibling]))
+                                : wSiblingDistances[wEntry.mSibling] });
+    } else if (wEntry.mSibling != 0U) {
+      // A used up slot links to the next free one
+      wSiblings[wEntry.mSibling] = static_cast<IndexType>(wFreeSlot);
+      wFreeSlot = wEntry.mSibling;
+    }
+
+    if (!wIsReplaced) {
+      const auto wLast = wQueue.back();
+      wQueue.pop_back();
+      if (!wQueue.empty()) detail::replaceFront(wQueue, wLast);
     }
   }
 

@@ -2044,6 +2044,64 @@ TEST(FlatbushTest, NearestNeighborSearchesAcrossSubtrees) {
   EXPECT_EQ(wIndex.neighbors({ 10, 0 }, 2), (std::vector<size_t> { 4UL, 3UL }));
 }
 
+TEST(FlatbushTest, NeighborsKeepOrderForEveryNodeSize) {
+  // Grid distances are full of ties, and nodes above 16 items are queued in several chunks
+  static constexpr size_t kSide = 40UL;
+  static constexpr size_t kNumItems = kSide * kSide;
+  std::vector<size_t> wExpectedIds(kNumItems);
+  std::iota(wExpectedIds.begin(), wExpectedIds.end(), 0UL);
+
+  for (const auto wNodeSize :
+       { uint16_t { 2 }, uint16_t { 16 }, uint16_t { 17 }, uint16_t { 32 }, uint16_t { 33 }, uint16_t { 100 } }) {
+    flatbush::FlatbushBuilder<double> wBuilder(kNumItems, wNodeSize);
+    std::vector<double> wExpectedDistances;
+
+    for (size_t wIdx = 0UL; wIdx < kNumItems; ++wIdx) {
+      const auto wX = static_cast<double>(wIdx % kSide);
+      const auto wY = static_cast<double>(wIdx / kSide);
+      wBuilder.add(flatbush::Point<double> { wX, wY });
+      wExpectedDistances.push_back((wX - 13.0) * (wX - 13.0) + (wY - 22.0) * (wY - 22.0));
+    }
+
+    std::sort(wExpectedDistances.begin(), wExpectedDistances.end());
+    const auto wIndex = wBuilder.finish();
+    std::vector<size_t> wIds;
+    std::vector<double> wDistances;
+    EXPECT_TRUE(wIndex.neighbors(
+        [&wIds, &wDistances](size_t iId, const flatbush::Box<double>&, double iDistance) {
+          wIds.push_back(iId);
+          wDistances.push_back(iDistance);
+          return true;
+        },
+        { 13.0, 22.0 }));
+    std::sort(wIds.begin(), wIds.end());
+
+    EXPECT_EQ(wDistances, wExpectedDistances) << "node size " << wNodeSize;
+    EXPECT_EQ(wIds, wExpectedIds) << "node size " << wNodeSize;
+  }
+}
+
+TEST(FlatbushTest, CustomDistanceIsComputedOncePerBox) {
+  using Point = flatbush::Point<double>;
+  using Box = flatbush::Box<double>;
+  static constexpr size_t kNumItems = 1000UL;
+  flatbush::FlatbushBuilder<double> wBuilder(kNumItems);
+  for (size_t wIdx = 0UL; wIdx < kNumItems; ++wIdx) {
+    wBuilder.add(Point { static_cast<double>(wIdx % 37UL), static_cast<double>(wIdx / 37UL) });
+  }
+
+  const auto wIndex = wBuilder.finish();
+  std::vector<const Box*> wVisited;
+  const auto wDistanceFn = [&wVisited](const Point& iPoint, const Box& iBox) {
+    wVisited.push_back(&iBox);
+    return flatbush::detail::computeDistanceSquared(iPoint, iBox);
+  };
+  const auto wIds = wIndex.neighbors({ 5.5, 2.25 }, 600UL, flatbush::gMaxDistance, {}, wDistanceFn);
+  EXPECT_EQ(wIds.size(), 600UL);
+  std::sort(wVisited.begin(), wVisited.end());
+  EXPECT_EQ(std::adjacent_find(wVisited.begin(), wVisited.end()), wVisited.end());
+}
+
 TEST(FlatbushTest, SignedIntegerMetricKeepsFullPrecision) {
   const flatbush::Point<int32_t> wPoint { 0, 0 };
   const flatbush::Box<int32_t> wNear { 2147483585, 0, 2147483585, 0 };
@@ -2146,10 +2204,10 @@ TEST(FlatbushTest, ApproximateResultsSizeEdgeCases) {
 
 class FlatbushLargeNeighborsTest : public Test {
  protected:
-  static constexpr size_t kMergeThreshold = 131072UL;
+  static constexpr size_t kNumNeighbors = 131072UL;
   const flatbush::Flatbush<double> mIndex = []() {
-    flatbush::FlatbushBuilder<double> wBuilder(kMergeThreshold + 2UL);
-    for (size_t wId = 0UL; wId < kMergeThreshold + 2UL; ++wId) {
+    flatbush::FlatbushBuilder<double> wBuilder(kNumNeighbors + 2UL);
+    for (size_t wId = 0UL; wId < kNumNeighbors + 2UL; ++wId) {
       const auto wCoord = static_cast<double>(wId);
       wBuilder.add(flatbush::Point<double> { wCoord, wCoord });
     }
@@ -2157,13 +2215,13 @@ class FlatbushLargeNeighborsTest : public Test {
   }();
 };
 
-TEST_F(FlatbushLargeNeighborsTest, StrategyBoundaryPreservesOrder) {
-  std::vector<size_t> wExpected(kMergeThreshold);
+TEST_F(FlatbushLargeNeighborsTest, LargeLimitPreservesOrder) {
+  std::vector<size_t> wExpected(kNumNeighbors);
   std::iota(wExpected.begin(), wExpected.end(), 0UL);
-  EXPECT_EQ(mIndex.neighbors({ 0.0, 0.0 }, kMergeThreshold), wExpected);
+  EXPECT_EQ(mIndex.neighbors({ 0.0, 0.0 }, kNumNeighbors), wExpected);
 
   wExpected.push_back(wExpected.size());
-  EXPECT_EQ(mIndex.neighbors({ 0.0, 0.0 }, kMergeThreshold + 1UL), wExpected);
+  EXPECT_EQ(mIndex.neighbors({ 0.0, 0.0 }, kNumNeighbors + 1UL), wExpected);
 }
 
 TEST_F(FlatbushLargeNeighborsTest, ReturnAllPreservesOrder) {
